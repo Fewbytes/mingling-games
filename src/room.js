@@ -27,6 +27,20 @@ const json = (status, body) =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
 const redirect = (to) => new Response(null, { status: 302, headers: { location: to, 'cache-control': 'no-store' } });
 
+// Event logo: the operator page shrinks the image to a PNG/JPEG/WebP of at
+// most 512 px before upload; anything else is refused. SVG is never stored
+// (it can carry script), the browser rasterises it first.
+const LOGO_MAX = 512 * 1024;
+const LOGO_TYPES = {
+  'image/png': [0x89, 0x50, 0x4e, 0x47],
+  'image/jpeg': [0xff, 0xd8, 0xff],
+  'image/webp': [0x52, 0x49, 0x46, 0x46],
+};
+function logoType(bytes) {
+  for (const [type, magic] of Object.entries(LOGO_TYPES)) if (magic.every((b, i) => bytes[i] === b)) return type;
+  return null;
+}
+
 async function readBody(req, max = 4096) {
   const text = await req.text();
   if (text.length > max) throw new GameError('too_big', 'Body too large', 413);
@@ -246,6 +260,24 @@ export class GameRoom extends DurableObject {
         headers: { 'content-type': 'application/json', 'content-disposition': `attachment; filename="mingle-${this.room}-${new Date().toISOString().slice(0, 10)}.json"` },
       });
     }
+    if (action === 'logo' && req.method === 'DELETE') {
+      await this.ctx.storage.delete('logo');
+      delete this.settings.logo;
+      await this.ctx.storage.put('settings', this.settings);
+      this.broadcast('config', this.liveConfig());
+      return json(200, { ok: true });
+    }
+    if (action === 'logo' && req.method === 'POST') {
+      const bytes = new Uint8Array(await req.arrayBuffer());
+      if (bytes.length > LOGO_MAX) throw new GameError('too_big', 'Logo too large (max 512 KB)', 413);
+      const type = logoType(bytes);
+      if (!type) throw new GameError('bad_logo', 'Logo must be a PNG, JPEG or WebP image');
+      await this.ctx.storage.put('logo', { type, bytes });
+      this.settings.logo = Date.now(); // version, so pages can cache the image forever
+      await this.ctx.storage.put('settings', this.settings);
+      this.broadcast('config', this.liveConfig());
+      return json(200, { logo: this.settings.logo });
+    }
     if (req.method !== 'POST') return json(405, { error: 'method' });
     const body = await readBody(req);
 
@@ -464,13 +496,26 @@ export class GameRoom extends DurableObject {
     if (!get) return json(405, { error: 'method' });
 
     if (p === '/api/config') return json(200, this.publicConfig(url));
+    if (p === '/api/logo') {
+      const logo = this.settings.logo && (await this.ctx.storage.get('logo'));
+      if (!logo) return json(404, { error: 'no_logo' });
+      return new Response(logo.bytes, {
+        headers: {
+          'content-type': logo.type,
+          'x-content-type-options': 'nosniff',
+          'content-security-policy': "default-src 'none'",
+          // Pages ask for /api/logo?v=<version>; a new upload changes the URL.
+          'cache-control': url.searchParams.get('v') === String(this.settings.logo) ? 'public, max-age=31536000, immutable' : 'no-cache',
+        },
+      });
+    }
     if (p === '/api/me') return json(200, this.meJson(this.token(req)));
     if (p === '/api/player') {
       const q = game.players.get(url.searchParams.get('id') ?? '');
       return q ? json(200, game.publicPlayer(q)) : json(404, { error: 'no_player' });
     }
     if (p === '/api/state') return json(200, { ...game.snapshot(), stats: this.stats() });
-    if (p === '/api/log') return json(200, { teams: game.snapshot().teams, events: game.publicLog });
+    if (p === '/api/log') return json(200, { events: game.publicLog });
     if (p === '/api/prefill') {
       const prof = this.auth.peek(url.searchParams.get('id') ?? '');
       return prof ? json(200, prof) : json(404, { error: 'expired', message: 'Login expired, please try again' });

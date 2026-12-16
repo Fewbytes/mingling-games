@@ -578,6 +578,10 @@ import { QR_PERIOD_MS, CODE_PERIOD_MS, windowOf, qrToken, rotatingCode } from '/
       if (config.build) build = config.build;
     } catch { /* defaults */ }
     $('#event-name').textContent = config.eventName || '';
+    if (config.logo) {
+      $('#event-logo').src = `${BASE}/api/logo?v=${config.logo}`;
+      $('#event-logo').classList.remove('hidden');
+    }
     const qs = new URLSearchParams(location.search);
     // /c/<id>.<token> means someone's QR was opened with the phone's own camera app.
     const m = location.pathname.slice(BASE.length).match(C_PATH);

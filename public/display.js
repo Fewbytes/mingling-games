@@ -291,11 +291,18 @@
     if (!params.has('joinqr') && cfg.showJoinQr !== undefined) $('#joinbox').classList.toggle('hidden', !cfg.showJoinQr);
     const name = cfg.eventName ?? '';
     $('#eventname').textContent = name;
+    if ('logo' in cfg || 'eventName' in cfg) setLogo(cfg.logo);
     document.title = name ? `${name} · Mingle Graph` : 'Mingle Graph';
     if (cfg.build) {
       firstBuild ??= cfg.build;
       if (cfg.build !== firstBuild) { reloadPending = true; maybeReload(); }
     }
+  }
+  // Event logo (uploaded in the event admin); `logo` is its version.
+  function setLogo(v) {
+    const img = $('#eventlogo');
+    img.classList.toggle('hidden', !v);
+    if (v) img.src = `${BASE}/api/logo?v=${v}`; else img.removeAttribute('src');
   }
   function maybeReload() {
     if (reloadPending && $('#awards').classList.contains('hidden')) location.reload();
@@ -458,7 +465,7 @@
     const url = params.get('join') || `${cfg.baseUrl}${BASE}/`;
     const show = params.has('joinqr') ? params.get('joinqr') !== '0' : cfg.showJoinQr;
     $('#joinbox').classList.toggle('hidden', !show);
-    applyConfig({ eventName: cfg.eventName });
+    applyConfig({ eventName: cfg.eventName, logo: cfg.logo });
     const qr = qrcode(0, 'M');
     qr.addData(url);
     qr.make();

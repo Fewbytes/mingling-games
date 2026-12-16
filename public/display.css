@@ -15,6 +15,8 @@ canvas { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block;
 #title { position: fixed; top: 22px; left: 28px; pointer-events: none; }
 #title h1 { margin: 0; font-size: 34px; letter-spacing: -0.02em; font-weight: 800; }
 #title h1 span { color: var(--gold); font-weight: 300; }
+#eventrow { display: flex; align-items: center; gap: 12px; }
+#eventlogo { height: 56px; max-width: 200px; object-fit: contain; margin: 8px 0 2px; border-radius: 8px; }
 #roomstats { color: var(--dim); font-size: 16px; margin-top: 2px; font-variant-numeric: tabular-nums; }
 #roomstats b { color: var(--ink); }
 #roomstats .bar { display: inline-block; width: 120px; height: 6px; border-radius: 3px; background: var(--line); vertical-align: middle; margin: 0 6px; overflow: hidden; }
@@ -94,3 +96,6 @@ canvas { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block;
 #collect .sets .bicon { display: inline-block; width: 1.2em; height: 1.2em; vertical-align: -0.25em; text-align: center; line-height: 1.2em; }
 #leaders .role { width: 18px; height: 18px; flex: none; display: grid; place-items: center; font-size: 14px; line-height: 1; }
 #leaders img.role { padding: 1px; }
+
+/* Mingle Graph mark next to the wordmark */
+.mark { height: 1.15em; width: 1.15em; vertical-align: -0.25em; margin-right: 0.3em; border-radius: 0.25em; }

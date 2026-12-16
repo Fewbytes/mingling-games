@@ -155,6 +155,8 @@ Per-event paths are relative to `/e/<event>`.
 | POST | `/api/admin/settings` · `rules` · `rename` · `command` · `reset` + bearer | operator actions (reset needs `{confirm:"RESET"}`) |
 | POST | `/api/admin/badges` `{packs, custom: [{label, icon, role?}], rare, sets}` + bearer | the event's badge theme (kept across resets) |
 | POST | `/api/admin/reload` + bearer | re-read the event log from D1 (after importing rows directly) |
+| POST / DELETE | `/api/admin/logo` (PNG/JPEG/WebP body, max 512 KB) + bearer | set or remove the event logo; `config.logo` is its version |
+| GET | `/api/logo?v=<version>` | the event logo (cached forever per version) |
 | POST | `/api/admin/assign` `{id, badge, on}` + bearer | give or take back a role badge |
 
 Stored log entry: `{room, t, type: "join"|"connect"|"trade"|"swap"|"badges"|"rules"|"rename", a, b?, attrs?}`, one row in the D1 `events` table.

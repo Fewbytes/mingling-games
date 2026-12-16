@@ -7,6 +7,7 @@
 <title>Mingle Graph · Events</title>
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
 <style>
+  .mark { height: 1.15em; width: 1.15em; vertical-align: -0.25em; margin-right: 0.3em; border-radius: 0.25em; }
   :root { --bg: #0a0b16; --card: #141629; --ink: #eef0ff; --dim: #8a90b4; --line: #262a48; --gold: #ffd166; --bad: #ff6b7d; }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.4 ui-rounded, "SF Pro Rounded", system-ui, sans-serif; }
@@ -39,7 +40,7 @@
 <body>
 
 <form id="login" class="card hidden">
-  <h1>mingle<span>graph</span> operator</h1>
+  <h1><img class="mark" src="/logo.svg" alt="">mingle<span>graph</span> operator</h1>
   <input id="tok" type="password" placeholder="ADMIN_TOKEN" autocomplete="current-password">
   <button>Open</button>
   <p class="hint">The token is kept in this browser only.</p>
@@ -47,7 +48,7 @@
 
 <div id="app" class="wrap hidden">
   <header>
-    <h1>mingle<span>graph</span> events</h1>
+    <h1><img class="mark" src="/logo.svg" alt="">mingle<span>graph</span> events</h1>
     <span style="flex:1"></span>
     <button class="ghost" id="logout">Lock</button>
   </header>

@@ -15,6 +15,7 @@ This guide walks through one event from setup to cleanup. Every operator page as
 1. Open `/admin`, enter a name (e.g. "GeekEasy December") and optionally a URL id (`geekeasy-dec`). Leave the id empty to have it made from the name.
 2. Open the event's **admin** page from the list.
 3. Under **Game**, check the event name shown on screens and phones, and whether joining and connecting are open.
+4. Optionally upload an **event logo** (PNG, JPEG, WebP or SVG). It's shown on the big screen next to the event name, on the phone join screen, on printed join labels and on staff cards. The browser shrinks it to 512 px before uploading; open screens pick it up right away. A wide logo on a transparent or solid background works best.
 
 Archive old events in `/admin` so the start page (`/`) goes straight to the current one.
 

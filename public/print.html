@@ -2,8 +2,10 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
 <title>Mingle Graph: join labels</title>
 <style>
+  .mark { height: 1.15em; width: 1.15em; vertical-align: -0.25em; margin-right: 0.3em; border-radius: 0.25em; }
   /* ?n=12&cols=3&title=…&sub=… — print on A4/Letter or label sheets */
   @page { margin: 10mm; }
   * { box-sizing: border-box; }
@@ -17,6 +19,8 @@
   .label { border: 1px dashed #bbb; border-radius: 4mm; padding: 5mm; text-align: center; break-inside: avoid; }
   .label h1 { margin: 0; font-size: 18pt; letter-spacing: -0.02em; }
   .label h1 span { color: #c99700; font-weight: 300; }
+  .label .heads { display: flex; align-items: center; justify-content: center; gap: 4mm; }
+  .label .evlogo { height: 12mm; max-width: 30mm; object-fit: contain; }
   .label svg { width: 100%; max-width: 50mm; display: block; margin: 3mm auto; }
   .label .sub { font-size: 11pt; font-weight: 600; }
   .label .url { font-size: 8pt; color: #666; word-break: break-all; margin-top: 1mm; }
@@ -49,13 +53,14 @@
   qr.addData(url);
   qr.make();
   const svg = qr.createSvgTag({ cellSize: 4, margin: 0, scalable: true });
+  const logo = cfg.logo ? `<img class="evlogo" src="${BASE}/api/logo?v=${encodeURIComponent(cfg.logo)}" alt="">` : '';
   function render() {
     const sheet = el('sheet');
     sheet.style.setProperty('--cols', el('cols').value);
     sheet.replaceChildren(...Array.from({ length: Number(el('n').value) || 1 }, () => {
       const d = document.createElement('div');
       d.className = 'label';
-      d.innerHTML = `<h1>mingle<span>graph</span></h1>${svg}<div class="sub"></div><div class="url"></div>`;
+      d.innerHTML = `<div class="heads"><h1><img class="mark" src="/logo.svg" alt="">mingle<span>graph</span></h1>${logo}</div>${svg}<div class="sub"></div><div class="url"></div>`;
       d.querySelector('.sub').textContent = el('sub').value;
       d.querySelector('.url').textContent = url.replace(/^https?:\/\//, '');
       return d;
