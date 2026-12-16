@@ -416,7 +416,8 @@
     const comps = componentsLocal();
     const largest = comps[0] ?? 0;
     const pct = ns.length ? Math.round((100 * largest) / ns.length) : 0;
-    const top = ns.slice().sort((x, y) => y.score - x.score || y.degree - x.degree).slice(0, 10);
+    // Hosts (role badge holders) don't compete, as on the server.
+    const top = ns.filter((n) => !n.roles.length).sort((x, y) => y.score - x.score || y.degree - x.degree).slice(0, 10);
     const hash = JSON.stringify([ns.length, links.length, top.map((n) => [n.id, n.score, n.name, n.roles.length]), catalog?.sets?.length, mostWanted, tradeCount, setsDone]);
     if (hash === lastPanelHash) return;
     lastPanelHash = hash;
@@ -949,7 +950,7 @@
     lap('fx');
     // Labels in screen space so they stay readable at any zoom; fade in/out.
     ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
-    const top = new Set([...nodes.values()].sort((x, y) => y.score - x.score).slice(0, 5).filter((n) => n.score > 0).map((n) => n.id));
+    const top = new Set([...nodes.values()].filter((n) => !n.roles.length).sort((x, y) => y.score - x.score).slice(0, 5).filter((n) => n.score > 0).map((n) => n.id));
     const few = nodes.size <= 25;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'top';
