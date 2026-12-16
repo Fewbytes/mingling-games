@@ -159,8 +159,9 @@
       <h2>Data</h2>
       <div class="btns">
         <button class="ghost" id="export">Download event log</button>
+        <button class="ghost" id="reload">Reload from database</button>
       </div>
-      <p class="hint">The JSON includes names, topics and profile links, but not player tokens.</p>
+      <p class="hint">The JSON includes names, topics and profile links, but not player tokens. Reload re-reads the event log from the database, e.g. after importing data into D1 directly.</p>
       <h2 style="margin-top:20px">Reset game</h2>
       <p class="hint" style="margin-top:0">Deletes every player and connection. Phones that already joined must join again. Settings stay; scoring changes stay if ticked.</p>
       <label class="row"><span>Keep scoring changes</span><input type="checkbox" id="keepRules" checked></label>
@@ -170,7 +171,7 @@
 
   <section class="card" id="badges-card">
     <h2>Badges <span id="badges-dirty" class="dirty"></span></h2>
-    <label class="row"><span>Badge trading<small>Replaces bounties. Everyone holds a few badges and hunts others; scan someone who holds a badge you hunt to take it, and they get a fresh one.</small></span><input type="checkbox" id="b-enabled"></label>
+    <p class="hint">Everyone holds a few badges and hunts others; scan someone who holds a badge you hunt to take it, and they get a fresh one.</p>
     <p class="hint" id="b-status"></p>
     <div class="sub">Packs <small>· click a badge to make it rare (gold ring, double points)</small></div>
     <div class="bgrid" id="b-packs"></div>
@@ -212,10 +213,8 @@ import { buildCatalog, iconUrl, DEFAULT_PACKS, ROLES } from '/badges.js';
   const $ = (s) => document.querySelector(s);
   const BASE = (location.pathname.match(/^\/e\/[a-z0-9-]+/) || [''])[0]; // this event's URL prefix
   for (const a of document.querySelectorAll('a[data-page]')) a.href = `${BASE}/${a.dataset.page}`;
-  const TEAM = { red: '#ff5b6e', amber: '#ffb547', green: '#4fe08a', blue: '#4aa8ff', violet: '#b77bff' };
-  const LABEL = { pointsPerConnection: 'Points per connection', bountyBonus: 'Bounty bonus (each side)', rainbowBonus: 'Meet-every-colour bonus', bountyCount: 'Bounties at once',
-    tradeReceive: 'Badge received (scanner)', tradeGive: 'Badge given (holder)', rareMultiplier: 'Rare badge multiplier', setBonus: 'Set completed bonus' };
-  const BOUNTY_RULES = new Set(['bountyBonus', 'bountyCount']);
+  const LABEL = { pointsPerConnection: 'Points per connection', tradeReceive: 'Badge received (scanner)', tradeGive: 'Badge given (holder)',
+    rareMultiplier: 'Rare badge multiplier', setBonus: 'Set completed bonus' };
   let token = localStorage.getItem('mingle.admin') || '';
   let status = null, players = [];
 
@@ -259,7 +258,6 @@ import { buildCatalog, iconUrl, DEFAULT_PACKS, ROLES } from '/badges.js';
     for (const k of ['joinsOpen', 'connectsOpen', 'showJoinQr']) $(`#${k}`).checked = status.settings[k];
     if (document.activeElement !== $('#eventName')) $('#eventName').value = status.settings.eventName;
     if (!$('#rules').dataset.dirty) renderRules(status.rules);
-    else hideBountyRules();
     renderBadgeStatus();
     renderStaff();
     if (!bTheme || (!bDirty && !document.activeElement?.matches('#badges-card input, #badges-card select'))) loadBadgeTheme();
@@ -281,24 +279,15 @@ import { buildCatalog, iconUrl, DEFAULT_PACKS, ROLES } from '/badges.js';
     }));
     delete $('#rules').dataset.dirty;
     $('#rules-dirty').textContent = '';
-    hideBountyRules();
-  }
-
-  // Bounties don't exist in badge mode; keep the inputs (Apply sends them) but hide the rows.
-  function hideBountyRules() {
-    for (const inp of $('#rules').querySelectorAll('input')) {
-      if (BOUNTY_RULES.has(inp.dataset.key)) inp.closest('label').classList.toggle('hidden', !!status.badges?.on);
-    }
   }
 
   // ---------- badges ----------
-  // Draft theme being edited; saved as {enabled, packs, custom, rare, sets}.
+  // Draft theme being edited; saved as {packs, custom, rare, sets}.
   let bTheme = null, bDirty = false;
 
   function loadBadgeTheme() {
-    const t = status.badges?.theme;
+    const t = status.badges.theme;
     bTheme = {
-      enabled: !!status.badges?.on,
       packs: new Set(t?.packs ?? DEFAULT_PACKS),
       custom: (t?.custom ?? []).map((c) => ({ label: c.label ?? '', icon: c.icon ?? '', role: ROLES.includes(c.role) ? c.role : '' })),
       rare: new Set(t?.rare ?? []),
@@ -316,16 +305,12 @@ import { buildCatalog, iconUrl, DEFAULT_PACKS, ROLES } from '/badges.js';
 
   function renderBadgeStatus() {
     const b = status.badges;
-    if (!b) { $('#b-status').textContent = 'This server does not support badge mode.'; return; }
-    $('#b-status').textContent = b.on
-      ? `Live: badge mode on · ${b.count} badges · ${b.trades} trade${b.trades === 1 ? '' : 's'} so far`
-      : `Live: badge mode off${b.trades ? ` · ${b.trades} trades earlier` : ''}`;
-    $('#b-warn').classList.toggle('hidden', !(b.on && status.players));
+    $('#b-status').textContent = `Live: ${b.count} badges · ${b.trades} trade${b.trades === 1 ? '' : 's'}`;
+    $('#b-warn').classList.toggle('hidden', !status.players);
   }
 
   function themeBody() {
     return {
-      enabled: bTheme.enabled,
       packs: [...bTheme.packs],
       custom: bTheme.custom.filter((c) => c.label.trim()).map((c) => ({ label: c.label, icon: c.icon, ...(c.role && { role: c.role }) })),
       rare: [...bTheme.rare],
@@ -368,7 +353,6 @@ import { buildCatalog, iconUrl, DEFAULT_PACKS, ROLES } from '/badges.js';
   }
 
   function renderBadges() {
-    $('#b-enabled').checked = bTheme.enabled;
     $('#b-packs').replaceChildren(...(status.packs ?? []).map((pk) => {
       const d = document.createElement('div');
       d.className = 'pack';
@@ -441,7 +425,7 @@ import { buildCatalog, iconUrl, DEFAULT_PACKS, ROLES } from '/badges.js';
     el.textContent = cat.error
       ? `${cat.error === 'No badges' ? 'Too few badges (need at least 6)' : cat.error}`
       : `${cat.badges.length} badges${rare ? ` (${rare} rare)` : ''}, ${cat.sets.length} sets`;
-    $('#b-save').disabled = bTheme.enabled && !!cat.error;
+    $('#b-save').disabled = !!cat.error;
 
     // Custom badge rows: show the resulting chip (click for rare) next to the inputs.
     const customs = cat.badges.filter((b) => b.id.startsWith('custom.'));
@@ -479,7 +463,7 @@ import { buildCatalog, iconUrl, DEFAULT_PACKS, ROLES } from '/badges.js';
     const body = themeBody();
     body.rare = body.rare.filter((id) => preview().badges.some((b) => b.id === id));
     const r = await api('badges', body);
-    toast(r.on ? `Badge mode on · ${r.count} badges` : 'Badge mode off');
+    toast(`Badges saved · ${r.count} badges`);
     setBadgeDirty(false);
     await refresh();
     loadBadgeTheme();
@@ -576,7 +560,7 @@ import { buildCatalog, iconUrl, DEFAULT_PACKS, ROLES } from '/badges.js';
     $('#people').replaceChildren(...rows.map((p) => {
       const tr = document.createElement('tr');
       tr.innerHTML = '<td><span class="dot"></span><span class="n"></span></td><td class="t"></td><td class="num s"></td><td class="num d"></td><td class="c"></td><td class="acts"><button class="ghost">Rename</button></td>';
-      tr.querySelector('.dot').style.background = TEAM[p.team] ?? '#888';
+      tr.querySelector('.dot').style.background = p.color ?? '#888';
       tr.querySelector('.n').textContent = p.name;
       if (p.link) { const a = document.createElement('a'); a.href = p.link; a.target = '_blank'; a.rel = 'noopener noreferrer'; a.textContent = ' ↗'; tr.querySelector('.n').after(a); }
       if (p.roles?.length) tr.querySelector('.n').after(rolesEl(p));
@@ -636,6 +620,11 @@ import { buildCatalog, iconUrl, DEFAULT_PACKS, ROLES } from '/badges.js';
     a.click();
     URL.revokeObjectURL(a.href);
   }));
+  $('#reload').addEventListener('click', run(async () => {
+    const r = await api('reload', {});
+    toast(`Reloaded: ${r.players} people · ${r.connections} connections · ${r.trades} trades`);
+    refresh();
+  }));
   $('#confirm').addEventListener('input', (e) => { $('#reset').disabled = e.target.value !== 'RESET'; });
   $('#reset').addEventListener('click', run(async () => {
     await api('reset', { confirm: 'RESET', keepRules: $('#keepRules').checked });
@@ -646,7 +635,6 @@ import { buildCatalog, iconUrl, DEFAULT_PACKS, ROLES } from '/badges.js';
     refresh();
   }));
   $('#q').addEventListener('input', renderPeople);
-  $('#b-enabled').addEventListener('change', (e) => { bTheme.enabled = e.target.checked; touch(); });
   $('#b-add-custom').addEventListener('click', () => {
     if (bTheme.custom.length >= 50) return;
     bTheme.custom.push({ label: '', icon: '', role: '' });

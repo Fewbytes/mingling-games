@@ -18,21 +18,18 @@ This guide walks through one event from setup to cleanup. Every operator page as
 
 Archive old events in `/admin` so the start page (`/`) goes straight to the current one.
 
-## 2. Choose the game: classic or badge trading
+## 2. Pick the badge theme
 
-**Classic** is the default: +1 per new connection, ★ bounties on the least-connected people, and a bonus for meeting every colour.
-
-**Badge trading** gives people a concrete reason to walk up to someone ("do you have the 🦊?"). Turn it on in the **Badges** card:
+Badges give people a concrete reason to walk up to someone ("do you have the 🦊?"). A new event plays with the emoji pack; choose your own theme in the **Badges** card:
 
 ![Badges card in the event admin page](admin-badges.png)
 
-1. Switch **Badge trading** on.
-2. Pick one or more **packs** (emoji, open-source classics, programming languages, databases, cloud native, hobbies). Pick packs your audience will recognise; mixing two or three works well.
-3. Click badges to make them **rare** (gold ring, double points). A few rare badges are enough.
-4. Optionally add **custom badges** (an emoji plus a label) and **custom sets** (2–6 badges; completing one pays the set bonus).
-5. Check the line under the card (e.g. "37 badges (2 rare), 9 sets") and click **Save badges**.
+1. Pick one or more **packs** (emoji, open-source classics, programming languages, databases, cloud native, hobbies). Pick packs your audience will recognise; mixing two or three works well.
+2. Click badges to make them **rare** (gold ring, double points). A few rare badges are enough.
+3. Optionally add **custom badges** (an emoji plus a label) and **custom sets** (2–6 badges; completing one pays the set bonus).
+4. Check the line under the card (e.g. "37 badges (2 rare), 9 sets") and click **Save badges**.
 
-You can change the theme mid-event: people keep what they hold, and new deals use the new theme. Turning badges off goes back to classic rules. A reset keeps the theme.
+You can change the theme mid-event: people keep what they hold, and new deals use the new theme. A reset keeps the theme.
 
 How it plays (the phone explains it too):
 - Everyone holds 3 badges (shown big under their QR code) and hunts 2 that someone in the room holds right now.
@@ -49,12 +46,12 @@ Point values are in the **Scoring** card.
 Role badges send people to sponsor booths and speakers. They work differently from normal badges:
 - Only people you assign hold them; they're never dealt at random.
 - A visitor who scans a holder **collects a copy**. The holder keeps it, and the visitor can't pass it on.
-- Visitors get the usual receive points. Holders get none, so booth staff don't top the leaderboard.
+- Visitors get the usual receive points. Holders are **hosts**: they earn nothing from visitors who come for their badge and are left out of the leaderboard and awards (their phone says "Host").
 - People are asked to hunt role badges twice as often as other badges.
 
 ### Create the badge
 
-In the Badges card, under **Custom badges**, click **+ Badge**, pick an emoji, type the label (the sponsor's name, "Speaker", "Organizer"), choose the role in the menu next to it, and **Save badges**. Badge mode must be on.
+In the Badges card, under **Custom badges**, click **+ Badge**, pick an emoji, type the label (the sponsor's name, "Speaker", "Organizer"), choose the role in the menu next to it, and **Save badges**.
 
 ### Hand it to the booth: staff links
 

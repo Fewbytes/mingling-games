@@ -33,10 +33,6 @@
     <label>Your name
       <input name="name" maxlength="24" required placeholder="First name is fine" autocapitalize="words">
     </label>
-    <fieldset>
-      <legend>Pick a colour <small>(or we'll balance teams)</small></legend>
-      <div id="colours" class="colours"></div>
-    </fieldset>
     <label>Talk to me about <small>(optional)</small>
       <input name="topic" maxlength="40" placeholder="e.g. Rust, climbing, LLM evals">
     </label>
@@ -64,7 +60,7 @@
     <div id="my-qr" class="qr"></div>
     <div class="code">or tell them your code <b id="my-code"></b></div>
     <div class="code-ttl" title="Your QR and code change every minute"><i id="code-ttl"></i></div>
-    <div id="have" class="have hidden">
+    <div id="have" class="have">
       <div class="have-label">I have</div>
       <div id="have-list" class="have-list"></div>
       <p id="role-note" class="role-note hidden"></p>
@@ -80,7 +76,7 @@
     <button id="btn-code" class="big ghost">Enter code</button>
   </div>
 
-  <section class="card hidden" id="hunt-card">
+  <section class="card" id="hunt-card">
     <h2>Hunting</h2>
     <ul id="hunt-list" class="hunt"></ul>
     <p class="hint">Find someone with it, scan their code</p>
@@ -89,17 +85,6 @@
   <section class="card hidden" id="sets-card">
     <h2>Sets <small id="sets-count"></small></h2>
     <ul id="set-list" class="sets"></ul>
-  </section>
-
-  <section class="card" id="bounty-card">
-    <h2>★ Bounties <small>+2 each</small></h2>
-    <ul id="bounty-list" class="people"></ul>
-    <p id="you-bounty" class="note hidden">You're a bounty! Anyone who meets you gets bonus points, so go say hi to someone.</p>
-  </section>
-
-  <section class="card">
-    <h2>Meet every colour <small id="rainbow-pts">+5</small></h2>
-    <div id="colour-goal" class="colour-goal"></div>
   </section>
 
   <section class="card">

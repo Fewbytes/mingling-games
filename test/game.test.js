@@ -1,13 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { Game, GameError, RULES } from '../src/game.js';
+import { Game, GameError, PALETTE } from '../src/game.js';
 import { RateLimiter } from '../src/ratelimit.js';
 
-function setup(names, teams) {
+function setup(names) {
   const g = new Game();
   const raw = [];
   const ps = names.map((name, i) => {
-    const ev = g.newJoinEvent({ name, team: teams?.[i] }, i);
+    const ev = g.newJoinEvent({ name }, i);
     raw.push(ev);
     g.apply(ev);
     return { id: ev.a, token: ev.attrs.token, code: ev.attrs.code };
@@ -45,32 +45,9 @@ test('4-digit code works as connect target', () => {
 test('join sanitizes name and requires it', () => {
   const g = new Game();
   assert.throws(() => g.newJoinEvent({ name: '   ' }, 0), (e) => e.code === 'bad_name');
-  const ev = g.newJoinEvent({ name: '  <b>Ann</b>\n  ', team: 'nope' }, 0);
+  const ev = g.newJoinEvent({ name: '  <b>Ann</b>\n  ' }, 0);
   assert.equal(ev.attrs.name, 'bAnn/b');
-  assert.ok(['red', 'amber', 'green', 'blue', 'violet'].includes(ev.attrs.team));
-});
-
-test('no bounties until there are connections; then least-connected become bounties', () => {
-  const { g, ps, connect } = setup(['A', 'B', 'C', 'D', 'E']);
-  assert.deepEqual(g.bounties, []);
-  connect(0, 1);
-  // C, D, E have degree 0 < avg 0.4
-  assert.deepEqual(g.bounties, [ps[2].id, ps[3].id, ps[4].id]);
-  const out = connect(0, 2); // C is a bounty
-  assert.equal(out.bounty, true);
-  assert.equal(out.pts[ps[0].id], 1 + RULES.bountyBonus);
-  assert.equal(out.pts[ps[2].id], 1 + RULES.bountyBonus);
-});
-
-test('rainbow bonus once when every other colour met', () => {
-  const { g, ps, connect } = setup(['R', 'A', 'G', 'B', 'V'], ['red', 'amber', 'green', 'blue', 'violet']);
-  g.rules.minPlayersForBounties = 99; // isolate rainbow scoring
-  connect(0, 1);
-  connect(0, 2);
-  connect(0, 3);
-  const out = connect(0, 4);
-  assert.deepEqual(out.rainbow, [ps[0].id]);
-  assert.equal(g.players.get(ps[0].id).score, 4 + RULES.rainbowBonus);
+  assert.ok(PALETTE.includes(g.apply(ev).color), 'decorative colour by join order');
 });
 
 test('replaying the raw log rebuilds identical state', () => {
@@ -106,7 +83,7 @@ test('rate limiter refills over time', () => {
 });
 
 test('rules events change scoring from that point, and replay keeps it', () => {
-  const { g, ps, raw, connect } = setup(['A', 'B', 'C'], ['red', 'red', 'red']);
+  const { g, ps, raw, connect } = setup(['A', 'B', 'C']);
   connect(0, 1);
   const rev = g.newRulesEvent({ pointsPerConnection: 3 }, 50);
   raw.push(rev);
@@ -116,7 +93,8 @@ test('rules events change scoring from that point, and replay keeps it', () => {
   const g2 = new Game();
   for (const ev of JSON.parse(JSON.stringify(raw))) g2.apply(ev);
   assert.deepEqual(g2.leaderboard(), g.leaderboard());
-  assert.throws(() => g.newRulesEvent({ bountyBonus: -1 }, 1), (e) => e.code === 'bad_rule');
+  assert.throws(() => g.newRulesEvent({ tradeGive: -1 }, 1), (e) => e.code === 'bad_rule');
+  assert.throws(() => g.newRulesEvent({ bountyBonus: 3 }, 1), (e) => e.code === 'bad_rule', 'removed rules are not editable');
   assert.throws(() => g.newRulesEvent({ nope: 1 }, 1), (e) => e.code === 'bad_rule');
 });
 
@@ -128,9 +106,3 @@ test('rename moderates a player name', () => {
   assert.throws(() => g.newRenameEvent('nope', 'x', 1), (e) => e.code === 'no_player');
 });
 
-test('rainbow needs all four other colours, even early in the night', () => {
-  const { g, ps, connect } = setup(['R', 'A'], ['red', 'amber']);
-  const out = connect(0, 1);
-  assert.deepEqual(out.rainbow, []);
-  assert.equal(g.coloursMissing(g.players.get(ps[0].id)).length, 3);
-});

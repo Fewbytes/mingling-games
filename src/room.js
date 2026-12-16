@@ -12,7 +12,7 @@ import { Game, GameError, RULES, EDITABLE_RULES, cleanText } from './game.js';
 import { RateLimiter } from './ratelimit.js';
 import { Auth } from './auth.js';
 import { QR_TARGET_RE, CODE_PERIOD_MS, windowOf, verifyQr, verifyQrSince, rotatingCode, codeDigits } from '../public/rotate.js';
-import { PACKS, buildCatalog } from './badges.js';
+import { PACKS, DEFAULT_PACKS, buildCatalog } from './badges.js';
 
 const NEW_PLAYER_QR_GRACE_MS = 5 * 60_000;
 
@@ -75,6 +75,19 @@ export class GameRoom extends DurableObject {
     this.game = game;
     this.lastStats = null;
     console.log(`[${this.room}] loaded ${results.length} events (${game.players.size} players, ${game.edges.size} connections)`);
+  }
+
+  // Every event plays with badges: a new (or reset, or pre-badges) event gets
+  // the operator's saved theme, or the default packs.
+  theme() {
+    const t = this.settings.badgeTheme;
+    return { packs: t?.packs ?? DEFAULT_PACKS, custom: t?.custom ?? [], rare: t?.rare ?? [], sets: t?.sets ?? [] };
+  }
+  async ensureTheme() {
+    if (this.game.catalog) return;
+    let catalog;
+    try { catalog = buildCatalog(this.theme()); } catch { catalog = buildCatalog({ packs: DEFAULT_PACKS }); }
+    await this.commit(this.game.newBadgesEvent(catalog, Date.now()));
   }
 
   // ---------- events ----------
@@ -156,7 +169,7 @@ export class GameRoom extends DurableObject {
   }
   liveConfig() {
     const { badgeTheme, ...s } = this.settings;
-    return { ...s, eventName: this.settings.eventName || this.roomName, badges: !!this.game?.catalog, build: this.build };
+    return { ...s, eventName: this.settings.eventName || this.roomName, build: this.build };
   }
   // Deployed version; pages that loaded under another one reload.
   get build() {
@@ -210,7 +223,7 @@ export class GameRoom extends DurableObject {
         displays: this.clients.size, settings: this.settings, rules: game.rules, defaultRules: RULES,
         editableRules: EDITABLE_RULES, baseUrl: this.baseUrl(url), providers: this.auth.enabled(),
         badges: {
-          on: !!game.catalog, theme: this.settings.badgeTheme ?? null, count: game.catalog?.badges.length ?? 0, trades: game.trades.size,
+          theme: this.theme(), count: game.catalog?.badges.length ?? 0, trades: game.trades.size,
           staff: await this.staffLinks(url),
         },
         packs: Object.values(PACKS).map((pk) => ({ id: pk.id, label: pk.label, badges: pk.badges.map((b) => ({ id: b.id, label: b.label, icon: b.icon })), sets: pk.sets.length })),
@@ -245,29 +258,30 @@ export class GameRoom extends DurableObject {
       return json(200, s);
     }
     if (action === 'badges') {
-      // {enabled, packs, custom, rare, sets}: turn badge mode on/off or change its theme.
+      // {packs, custom, rare, sets}: change the event's badge theme.
       const theme = {
-        enabled: !!body.enabled,
-        packs: Array.isArray(body.packs) ? body.packs.map(String).slice(0, 20) : undefined,
+        packs: Array.isArray(body.packs) ? body.packs.map(String).slice(0, 20) : DEFAULT_PACKS,
         custom: Array.isArray(body.custom) ? body.custom.slice(0, 50) : [],
         rare: Array.isArray(body.rare) ? body.rare.map(String).slice(0, 200) : [],
         sets: Array.isArray(body.sets) ? body.sets.slice(0, 20) : [],
       };
-      if (!theme.enabled && !game.catalog) {
-        this.settings.badgeTheme = theme;
-        await this.ctx.storage.put('settings', this.settings);
-        return json(200, { on: false });
-      }
-      let catalog = null;
-      if (theme.enabled) {
-        try { catalog = buildCatalog(theme); } catch (e) { throw new GameError('bad_badges', e.message); }
-      }
+      let catalog;
+      try { catalog = buildCatalog(theme); } catch (e) { throw new GameError('bad_badges', e.message); }
       await this.commit(game.newBadgesEvent(catalog, Date.now()));
       this.settings.badgeTheme = theme;
       await this.ctx.storage.put('settings', this.settings);
       this.broadcast('snapshot', game.snapshot());
-      this.broadcast('config', this.liveConfig());
-      return json(200, { on: !!game.catalog, count: game.catalog?.badges.length ?? 0 });
+      return json(200, { count: game.catalog.badges.length });
+    }
+    if (action === 'reload') {
+      // Re-read the event log from D1 (after importing or editing rows directly).
+      await this.writes;
+      await this.ctx.blockConcurrencyWhile(() => this.load());
+      await this.ensureTheme();
+      this.broadcast('snapshot', this.game.snapshot());
+      this.lastStats = null;
+      this.broadcast('stats', this.stats());
+      return json(200, { players: this.game.players.size, connections: this.game.edges.size, trades: this.game.trades.size });
     }
     if (action === 'rules') {
       const pub = await this.commit(game.newRulesEvent(body, Date.now()));
@@ -300,9 +314,7 @@ export class GameRoom extends DurableObject {
       await this.env.DB.prepare('DELETE FROM events WHERE room = ?').bind(this.room).run();
       await this.ctx.blockConcurrencyWhile(() => this.load());
       if (keepRules && Object.keys(changed).length) await this.commit(this.game.newRulesEvent(changed, Date.now()));
-      // Badge mode is an event setting: a reset game starts with the same theme.
-      const theme = this.settings.badgeTheme;
-      if (theme?.enabled) await this.commit(this.game.newBadgesEvent(buildCatalog(theme), Date.now()));
+      await this.ensureTheme(); // a reset game keeps the event's badge theme
       this.broadcast('snapshot', this.game.snapshot());
       this.lastStats = null;
       this.broadcast('stats', this.stats());
@@ -387,6 +399,7 @@ export class GameRoom extends DurableObject {
       if (!this.game) {
         this.room = room;
         await this.ctx.blockConcurrencyWhile(async () => { if (!this.game) await this.load(); });
+        await this.ensureTheme();
       }
       return await this.route(req);
     } catch (err) {
@@ -423,8 +436,8 @@ export class GameRoom extends DurableObject {
       const pub = await this.commit(this.game.newConnectEvent(tok, otherId, Date.now()));
       const trade = pub.trade && { ...pub.trade, info: this.game.badgeInfo(pub.trade.badge) };
       return json(200, {
-        with: this.game.publicPlayer(this.game.players.get(pub.b)), pts: pub.pts[me.id], bounty: !!pub.bounty,
-        rainbow: !!pub.rainbow?.includes(me.id), met: pub.type === 'connect', ...(trade && { trade }),
+        with: this.game.publicPlayer(this.game.players.get(pub.b)), pts: pub.pts[me.id],
+        met: pub.type === 'connect', ...(trade && { trade }),
       });
     }
     if (req.method === 'POST' && p === '/api/claim') {

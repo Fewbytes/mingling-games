@@ -11,27 +11,45 @@
   const SIDEBAR = 340;
 
   // ---------- graph state ----------
-  let teams = new Map(); // id -> {label, color}
   const nodes = new Map(); // id -> node (also the d3 datum)
   let links = [];
   const linkSet = new Set();
-  let bounties = [];
   let awards = null;
   const effects = []; // {kind, t0, ...}
+  let joinSeq = 0; // for colours of players from logs that predate `color`
 
-  // Badge mode: `catalog` is null when off. `badgeInfo` keeps every badge ever
-  // seen so trades of badges from an earlier theme still render.
+  // `catalog` is the event's badge theme (null only until the first snapshot).
+  // `badgeInfo` keeps every badge ever seen so trades of badges from an
+  // earlier theme still render.
   let catalog = null;
-  const badgeInfo = new Map(); // id -> {id, label, icon, rare}
+  const badgeInfo = new Map(); // id -> {id, label, icon, rare, role?}
   const setInfo = new Map(); // id -> {id, label, badges}
   let mostWanted = []; // [{id, wants, holders}]
   let tradeCount = 0;
+  let setsDone = 0;
+  const setCounts = new Map(); // set id -> completions seen on this screen
   let setBonus = 8;
 
   const now = () => performance.now();
+
+  // Caps on concurrent animations per kind, so a burst of activity in a big
+  // room stays legible (and cheap): extras just aren't animated. Rare and
+  // role badges always fly.
+  const FX_CAP = { ring: 24, spark: 24, fly: 14, gift: 10, burst: 4 };
+  const fxCount = {};
+  function fx(e) {
+    const c = fxCount[e.kind] ?? 0;
+    if (c >= FX_CAP[e.kind] && !(e.rare && e.kind === 'fly')) return false;
+    fxCount[e.kind] = c + 1;
+    effects.push(e);
+    return true;
+  }
   const keyOf = (a, b) => (a < b ? `${a}|${b}` : `${b}|${a}`);
   const radius = (n) => 5 + 2.4 * Math.sqrt(n.degree);
-  const colorOf = (n) => teams.get(n.team)?.color ?? '#9aa3c7';
+  // Same palette as src/game.js; players get a colour by join order.
+  const PALETTE = ['#ff5b6e', '#ffb547', '#4fe08a', '#4aa8ff', '#b77bff', '#ff7ad9', '#3fe0d0', '#c6e05a'];
+  const colorOf = (n) => n.color;
+  const ROLE_TINT = { sponsor: '#7fe3ff', speaker: '#ffd166', organizer: '#c6a8ff' };
 
   // ---------- simulation ----------
   const sim = d3.forceSimulation([])
@@ -42,7 +60,8 @@
     .force('collide', d3.forceCollide((d) => radius(d) + 6))
     .velocityDecay(0.38)
     .alphaDecay(0.012)
-    .alphaTarget(0.012); // never fully freezes: keeps a slow living drift
+    .alphaTarget(0.012) // never fully freezes: keeps a slow living drift
+    .stop(); // ticked from frame() so its cost counts toward the frame budget
 
   function refreshForces() {
     // Loners get a weaker pull so they orbit the crowd instead of piling into it.
@@ -52,24 +71,42 @@
     sim.force('collide').radius((d) => radius(d) + 6);
   }
 
-  function syncSim(heat = 0.35) {
+  // Re-feeding the simulation re-initialises every force (O(nodes + links)),
+  // so events only mark it dirty and frame() applies it: every frame in a
+  // small room, at most every FLUSH_MS in a big one (new links are drawn
+  // meanwhile; new nodes just wait a moment before they start to move).
+  // One more person or edge barely disturbs a big graph, so it gets less heat.
+  const FLUSH_MS = 300;
+  let simDirty = false, lastFlush = 0;
+  function syncSim(heat = 0.35, scale = true) {
+    simDirty = true;
+    if (scale && nodes.size > 60) heat *= Math.sqrt(60 / nodes.size);
+    sim.alpha(Math.max(sim.alpha(), heat));
+  }
+  function flushSim(force) {
+    if (!simDirty) return;
+    if (!force && nodes.size > 200 && now() - lastFlush < FLUSH_MS) return;
+    simDirty = false;
+    lastFlush = now();
     sim.nodes([...nodes.values()]);
-    sim.force('link').links(links);
+    sim.force('link').links(links.slice()); // a copy: `links` grows between flushes
     refreshForces();
-    sim.alpha(Math.max(sim.alpha(), heat)).restart();
   }
 
   function reset() {
     nodes.clear();
     links = [];
     linkSet.clear();
-    bounties = [];
+    joinSeq = 0;
     effects.length = 0;
-    applyCatalog(null);
+    for (const k in fxCount) fxCount[k] = 0;
     mostWanted = [];
     tradeCount = 0;
+    setsDone = 0;
+    setCounts.clear();
     $('#ticker').replaceChildren();
-    syncSim(1);
+    tickQ.length = 0;
+    syncSim(1, false);
   }
 
   // ---------- applying events ----------
@@ -80,17 +117,20 @@
   }
 
   function addPlayer(p, animate) {
+    const seq = joinSeq++;
     if (nodes.has(p.id)) return nodes.get(p.id);
     const ang = Math.random() * Math.PI * 2;
     const r = spread() * (animate ? 1.15 : 0.6 * Math.random());
     const n = {
-      id: p.id, name: p.name, team: p.team, topic: p.topic ?? '',
+      id: p.id, name: p.name, topic: p.topic ?? '',
+      color: /^#[0-9a-f]{6}$/i.test(p.color ?? '') ? p.color : PALETTE[seq % PALETTE.length],
+      roles: p.roles ?? [],
       score: p.score ?? 0, degree: p.degree ?? 0,
       x: Math.cos(ang) * r, y: Math.sin(ang) * r,
       born: animate ? now() : -1e9, active: animate ? now() : -1e9, labelA: 0,
     };
     nodes.set(n.id, n);
-    if (animate) effects.push({ kind: 'ring', id: n.id, t0: now(), dur: 1800, color: colorOf(n) });
+    if (animate) fx({ kind: 'ring', id: n.id, t0: now(), dur: 1800, color: colorOf(n) });
     return n;
   }
 
@@ -98,21 +138,21 @@
     const k = keyOf(a, b);
     if (linkSet.has(k) || !nodes.has(a) || !nodes.has(b)) return;
     linkSet.add(k);
-    links.push({ source: a, target: b, born: animate ? now() : -1e9 });
+    links.push({ source: nodes.get(a), target: nodes.get(b), born: animate ? now() : -1e9 }); // objects, so it draws before the sim sees it
     if (animate) {
       const na = nodes.get(a), nb = nodes.get(b);
       na.active = nb.active = now();
-      effects.push({ kind: 'spark', a, b, t0: now(), dur: 900 });
+      fx({ kind: 'spark', a, b, t0: now(), dur: 900 });
     }
   }
 
+  // Old (classic-era) logs carry team/bounty/rainbow fields: ignored here.
   function onJoin(ev, animate) {
-    addPlayer({ ...ev, id: ev.a }, animate);
-    bounties = ev.bounties ?? bounties;
+    const n = addPlayer({ ...ev, id: ev.a }, animate);
     syncSim(animate ? 0.3 : 0.1);
     if (animate) {
-      tick(`<b style="color:${teams.get(ev.team)?.color}">${esc(ev.name)}</b> joined`);
-      sound.join(ev.team);
+      tick(`${nameHtml(n)} joined`, 0, 'join');
+      sound.join(n);
     }
   }
 
@@ -122,17 +162,14 @@
     na.degree++; nb.degree++;
     if (ev.score) { na.score = ev.score[ev.a]; nb.score = ev.score[ev.b]; }
     addEdge(ev.a, ev.b, animate);
-    bounties = ev.bounties ?? bounties;
     syncSim(animate ? 0.25 : 0.05);
-    if (ev.trade) tradeCount++;
+    if (ev.trade) countTrade(ev.trade);
     if (animate) {
-      let tags = '';
-      if (ev.bounty) tags += '<span class="tag">BOUNTY +2</span>';
-      for (const id of ev.rainbow ?? []) tags += `<span class="tag">${esc(nodes.get(id).name)} MET EVERY COLOUR</span>`;
-      if (!ev.trade || tags) tick(`${nameHtml(na)} <span style="opacity:.6">⟷</span> ${nameHtml(nb)}${tags}`);
-      if (ev.bounty) effects.push({ kind: 'ring', id: ev.b, t0: now(), dur: 1600, color: '#ffd166' });
       if (ev.trade) showTrade(ev.trade, 450, true);
-      else sound.connect(na.team, nb.team, ev.bounty);
+      else {
+        tick(`${nameHtml(na)} <span style="opacity:.6">⟷</span> ${nameHtml(nb)}`, 0, 'connect');
+        sound.connect(na, nb);
+      }
     }
   }
 
@@ -141,54 +178,82 @@
     const na = nodes.get(ev.a), nb = nodes.get(ev.b);
     if (!na || !nb || !ev.trade) return;
     if (ev.score) { na.score = ev.score[ev.a] ?? na.score; nb.score = ev.score[ev.b] ?? nb.score; }
-    tradeCount++;
+    countTrade(ev.trade);
     if (animate) {
       na.active = nb.active = now();
       showTrade(ev.trade, 0, false);
     }
   }
 
+  function countTrade(tr) {
+    tradeCount++;
+    for (const sid of tr.sets ?? []) { setsDone++; setCounts.set(sid, (setCounts.get(sid) ?? 0) + 1); }
+  }
+
+  // Operator gave or took back a role badge (sponsor booth staff, speaker, organizer).
+  function onAssign(ev, animate) {
+    const n = nodes.get(ev.a);
+    const b = badgeInfo.get(ev.badge);
+    if (!n || !b?.role) return;
+    n.roles = n.roles.filter((r) => r.id !== ev.badge);
+    if (ev.on) n.roles.push({ id: b.id, role: b.role, label: b.label, icon: b.icon });
+    lastPanelHash = '';
+    if (animate && ev.on) {
+      n.active = now();
+      fx({ kind: 'ring', id: n.id, t0: now(), dur: 1800, color: ROLE_TINT[b.role] ?? '#ffd166' });
+      tick(`${nameHtml(n)} hosts ${badgeHtml(b.id)} <span class="blabel">${esc(b.label)}</span> <span class="new">scan them to collect it</span>`, 1, 'role');
+    }
+  }
+
+  // Ticker copy for a role badge collected from its host.
+  const ROLE_COPY = {
+    sponsor: (to, badge, from) => `${to} collected ${badge} at the booth <span class="new">with ${from}</span>`,
+    speaker: (to, badge, from) => `${to} collected ${badge} from speaker ${from}`,
+    organizer: (to, badge, from) => `${to} collected ${badge} from organizer ${from}`,
+  };
+
   // Badge flies from giver to scanner, then pops; gift sparkle and set bursts.
+  // Role badges are copied (the host keeps theirs), so the same flight works.
   function showTrade(tr, delay, isNew) {
     const from = nodes.get(tr.from), to = nodes.get(tr.to);
     if (!from || !to) return;
     const t0 = now() + delay;
     from.active = to.active = t0;
     badgeSprite(tr.badge); // start loading the image now so it's ready in flight
-    effects.push({ kind: 'fly', a: tr.from, b: tr.to, badge: tr.badge, rare: !!tr.rare, t0, dur: FLY + 700 });
-    if (tr.gift) {
+    const flies = fx({ kind: 'fly', a: tr.from, b: tr.to, badge: tr.badge, rare: !!tr.rare || !!tr.role, t0, dur: FLY + 700 });
+    if (tr.gift && flies) {
       badgeSprite(tr.gift);
-      effects.push({ kind: 'gift', id: tr.from, badge: tr.gift, t0: t0 + 350, dur: 1800 });
+      fx({ kind: 'gift', id: tr.from, badge: tr.gift, t0: t0 + 350, dur: 1800 });
     }
     for (let i = 0; i < (tr.sets ?? []).length; i++) {
-      effects.push({ kind: 'burst', id: tr.to, t0: t0 + FLY + i * 500, dur: 1700 });
+      fx({ kind: 'burst', id: tr.to, t0: t0 + FLY + i * 500, dur: 1700 });
     }
     const b = badgeInfo.get(tr.badge);
+    const badge = `${badgeHtml(tr.badge)} <span class="blabel">${esc(b?.label ?? tr.badge)}</span>`;
     let tags = '';
     if (tr.rare) tags += '<span class="tag rare">★ RARE</span>';
-    if (isNew) tags += '<span class="new">⟷ new</span>';
-    tick(`${nameHtml(to)} got ${badgeHtml(tr.badge)} <span class="blabel">${esc(b?.label ?? tr.badge)}</span> from ${nameHtml(from)}${tags}`);
+    if (isNew && !tr.role) tags += '<span class="new">⟷ new</span>';
+    const copy = ROLE_COPY[tr.role];
+    tick(copy ? copy(nameHtml(to), badge, nameHtml(from)) + tags : `${nameHtml(to)} got ${badge} from ${nameHtml(from)}${tags}`,
+      tr.rare || tr.role ? 1 : 0, 'trade');
     for (const sid of tr.sets ?? []) {
       const set = setInfo.get(sid);
       const icons = (set?.badges ?? []).slice(0, 6).map((id) => badgeHtml(id)).join('');
-      setTimeout(() => tick(`${nameHtml(to)} completed set <b class="setname">${esc(set?.label ?? sid)}</b> ${icons}<span class="tag">SET +${setBonus}</span>`), delay + FLY);
+      setTimeout(() => tick(`${nameHtml(to)} completed set <b class="setname">${esc(set?.label ?? sid)}</b> ${icons}<span class="tag">SET +${setBonus}</span>`, 2, 'set'), delay + FLY);
     }
-    setTimeout(() => sound.trade(from.team, to.team, tr.rare, (tr.sets ?? []).length > 0), delay);
+    setTimeout(() => sound.trade(from, to, tr.rare, (tr.sets ?? []).length > 0), delay);
   }
 
   function applyCatalog(cat) {
-    catalog = cat?.badges?.length ? cat : null;
-    for (const b of catalog?.badges ?? []) { badgeInfo.set(b.id, b); spriteCache.delete(b.id); }
-    for (const set of catalog?.sets ?? []) setInfo.set(set.id, set);
-    document.body.classList.toggle('badgemode', !!catalog);
-    if (!catalog) mostWanted = [];
+    if (!cat?.badges?.length) return; // classic-era logs had badges switched off: keep what we have
+    catalog = cat;
+    for (const b of catalog.badges) { badgeInfo.set(b.id, b); spriteCache.delete(b.id); }
+    for (const set of catalog.sets ?? []) setInfo.set(set.id, set);
     lastPanelHash = '';
   }
 
-  function onBadges(ev, animate) {
-    const was = !!catalog;
+  function onBadges(ev) {
     applyCatalog(ev.catalog);
-    if (animate && was !== !!catalog) tick(catalog ? '<b class="setname">Badge hunt is on!</b> Scan people who hold the badges you want' : 'Badge hunt is over');
   }
 
   function onRename(ev) {
@@ -202,7 +267,8 @@
     else if (ev.type === 'connect') onConnect(ev, animate);
     else if (ev.type === 'rename') onRename(ev);
     else if (ev.type === 'trade') onTrade(ev, animate);
-    else if (ev.type === 'badges') onBadges(ev, animate);
+    else if (ev.type === 'assign') onAssign(ev, animate);
+    else if (ev.type === 'badges') onBadges(ev);
     else if (ev.type === 'rules') onRules(ev);
   }
 
@@ -214,14 +280,25 @@
     awards = st.awards;
     if (Array.isArray(st.mostWanted)) mostWanted = st.mostWanted;
     if (Number.isFinite(st.trades)) tradeCount = st.trades;
+    if (Number.isFinite(st.setsDone)) setsDone = st.setsDone;
   }
 
-  // Operator settings pushed live from /admin.
+  // Operator settings pushed live from /admin. `build` is the deployed
+  // version: when it changes (the stream reconnects after a deploy), reload
+  // to pick up the new page, but never in the middle of the awards.
+  let firstBuild = null, reloadPending = false;
   function applyConfig(cfg) {
     if (!params.has('joinqr') && cfg.showJoinQr !== undefined) $('#joinbox').classList.toggle('hidden', !cfg.showJoinQr);
     const name = cfg.eventName ?? '';
     $('#eventname').textContent = name;
     document.title = name ? `${name} · Mingle Graph` : 'Mingle Graph';
+    if (cfg.build) {
+      firstBuild ??= cfg.build;
+      if (cfg.build !== firstBuild) { reloadPending = true; maybeReload(); }
+    }
+  }
+  function maybeReload() {
+    if (reloadPending && $('#awards').classList.contains('hidden')) location.reload();
   }
 
   function onCommand({ cmd, speed }) {
@@ -233,18 +310,28 @@
 
   function applySnapshot(snap) {
     if (Number.isFinite(snap.setBonus)) setBonus = snap.setBonus;
-    teams = new Map(snap.teams.map((t) => [t.id, t]));
     const ids = new Set(snap.players.map((p) => p.id));
     // Server state was wiped or swapped: start over rather than merge.
     if ([...nodes.keys()].some((id) => !ids.has(id))) reset();
+    const fresh = snap.players.filter((p) => !nodes.has(p.id)).length;
+    joinSeq = 0;
     for (const p of snap.players) {
       const n = addPlayer(p, false);
-      n.score = p.score; n.degree = p.degree; n.name = p.name;
+      n.score = p.score; n.degree = p.degree; n.name = p.name; n.roles = p.roles ?? [];
+      if (p.color) n.color = p.color;
     }
     for (const e of snap.edges) addEdge(e.a, e.b, false);
-    bounties = snap.bounties ?? [];
-    applyCatalog(snap.badges ?? null);
-    syncSim(0.6);
+    applyCatalog(snap.badges);
+    lastPanelHash = '';
+    syncSim(0.6, false);
+    // A big room arriving at once: lay it out before the first frame (within
+    // a time budget) and cut the camera to it, instead of a long settle.
+    if (fresh > 60) {
+      flushSim(true);
+      const t0 = now();
+      for (let i = 0; i < 300 && now() - t0 < 150; i++) sim.tick();
+      camSnap = true;
+    }
   }
 
   // ---------- side panels ----------
@@ -260,7 +347,46 @@
     return `<span class="${cls}">${esc(b?.icon || '⭐')}</span>`;
   }
 
-  function tick(html) {
+  // Ticker: lines are queued and shown at most one per TICK_GAP so each stays
+  // readable. Important lines (pri > 0) wait their turn; when routine lines
+  // pile up, the newest is shown with a "+N more" tally of the rest.
+  const TICK_GAP = 650;
+  const TICK_STALE = 4000; // per priority level: an important line queued longer is just counted
+  const tickQ = []; // {html, pri, kind, at}
+  let lastTickAt = -1e9;
+  let tickTimer = 0;
+  function tick(html, pri = 1, kind = '') {
+    tickQ.push({ html, pri, kind, at: now() });
+    pumpTicker();
+  }
+  function pumpTicker() {
+    if (!tickQ.length) return;
+    const wait = lastTickAt + TICK_GAP - now();
+    if (wait > 0) { if (!tickTimer) tickTimer = setTimeout(() => { tickTimer = 0; pumpTicker(); }, wait); return; }
+    lastTickAt = now();
+    for (const x of tickQ) if (now() - x.at > TICK_STALE * x.pri) x.pri = 0;
+    // Show the most important line (oldest first among equals); if routine
+    // lines have piled up meanwhile, they become a "+N more" tally on it.
+    let best = 0;
+    for (let i = 1; i < tickQ.length; i++) if (tickQ[i].pri > tickQ[best].pri) best = i;
+    const routine = tickQ.filter((x, i) => !x.pri && i !== best);
+    if (!tickQ[best].pri && routine.length) best = tickQ.indexOf(routine.pop()); // newest routine line
+    const line = tickQ[best];
+    if (routine.length < 2) { tickQ.splice(best, 1); showTick(line.html); }
+    else {
+      const count = {};
+      for (const x of routine) count[x.kind] = (count[x.kind] ?? 0) + 1;
+      const parts = [['trade', 'traded'], ['connect', 'met'], ['join', 'joined'], ['set', 'sets done']]
+        .filter(([k]) => count[k]).map(([k, w]) => `${count[k]} ${w}`);
+      const drop = new Set([line, ...routine]);
+      const keep = tickQ.filter((x) => !drop.has(x));
+      tickQ.length = 0;
+      tickQ.push(...keep);
+      showTick(`${line.html}<span class="more">+${routine.length} more${parts.length ? ` · ${parts.join(' · ')}` : ''}</span>`);
+    }
+    if (tickQ.length) pumpTicker();
+  }
+  function showTick(html) {
     const el = document.createElement('div');
     el.className = 'item';
     el.innerHTML = html;
@@ -291,26 +417,21 @@
     const largest = comps[0] ?? 0;
     const pct = ns.length ? Math.round((100 * largest) / ns.length) : 0;
     const top = ns.slice().sort((x, y) => y.score - x.score || y.degree - x.degree).slice(0, 10);
-    const hash = JSON.stringify([ns.length, links.length, top.map((n) => [n.id, n.score]), bounties, !!catalog, mostWanted, tradeCount]);
+    const hash = JSON.stringify([ns.length, links.length, top.map((n) => [n.id, n.score, n.name, n.roles.length]), catalog?.sets?.length, mostWanted, tradeCount, setsDone]);
     if (hash === lastPanelHash) return;
     lastPanelHash = hash;
 
     $('#roomstats').innerHTML =
       `<b>${ns.length}</b> people · <b>${links.length}</b> connections · ` +
       `biggest crowd <span class="bar"><i style="width:${pct}%"></i></span><b>${pct}%</b>` +
-      (comps.length > 1 ? ` · ${comps.length} islands` : ns.length > 1 ? ' · <b style="color:var(--gold)">everyone is connected!</b>' : '') +
-      (catalog ? ` · <b>${tradeCount}</b> badges traded` : '');
+      (comps.length > 1 ? ` · ${comps.length} islands` : ns.length > 1 ? ' · <b style="color:var(--gold)">everyone is connected!</b>' : '');
 
     $('#leaders').innerHTML = top
-      .map((n) => `<li><span class="dot" style="color:${colorOf(n)}"></span><span class="name">${esc(n.name)}</span><span class="pts">${n.score}</span></li>`)
+      .map((n) => `<li><span class="dot" style="color:${colorOf(n)}"></span><span class="name">${esc(n.name)}</span>` +
+        `${n.roles.slice(0, 2).map((r) => badgeHtml(r.id, 'role')).join('')}<span class="pts">${n.score}</span></li>`)
       .join('');
 
-    $('#bounties').innerHTML = catalog ? '' : bounties
-      .map((id) => nodes.get(id)).filter(Boolean)
-      .map((n) => `<li><span class="dot" style="color:${colorOf(n)}"></span>${esc(n.name)}<span class="topic">${esc(n.topic)}</span></li>`)
-      .join('');
-
-    $('#wanted').innerHTML = !catalog ? '' : mostWanted.length
+    $('#wanted').innerHTML = mostWanted.length
       ? mostWanted.map((w) => {
         const b = badgeInfo.get(w.id);
         return `<li class="${b?.rare ? 'rare' : ''}">${badgeHtml(w.id, 'big')}<div><div class="wl">${esc(b?.label ?? w.id)}${b?.rare ? ' <span class="star">★</span>' : ''}</div>` +
@@ -318,14 +439,13 @@
       }).join('')
       : '<li class="empty">Nobody is hunting yet</li>';
 
-    const byTeam = new Map([...teams.keys()].map((t) => [t, { n: 0, score: 0 }]));
-    for (const n of ns) { const t = byTeam.get(n.team); if (t) { t.n++; t.score += n.score; } }
-    const maxScore = Math.max(1, ...[...byTeam.values()].map((t) => t.score));
-    $('#teams').innerHTML = [...byTeam]
-      .filter(([, t]) => t.n)
-      .map(([id, t]) => `<div class="row"><span style="color:${teams.get(id).color}">${teams.get(id).label} <small style="color:var(--dim)">${t.n}</small></span>` +
-        `<span class="track"><i style="width:${(100 * t.score) / maxScore}%;background:${teams.get(id).color}"></i></span><span class="n">${t.score}</span></div>`)
-      .join('');
+    // Collection: room-wide totals, then the sets there are to complete.
+    const sets = (catalog?.sets ?? []).slice(0, 6);
+    $('#collect').innerHTML =
+      `<div class="stat"><b>${tradeCount}</b><span>badges traded</span></div>` +
+      `<div class="stat"><b>${setsDone}</b><span>sets completed</span></div>` +
+      (sets.length ? `<div class="sets">${sets.map((x) => `<span class="s${setCounts.get(x.id) ? ' hot' : ''}">` +
+        `${x.badges.slice(0, 3).map((id) => badgeHtml(id)).join('')} ${esc(x.label)}</span>`).join('')}</div>` : '');
   }
   setInterval(renderPanels, 500);
 
@@ -347,14 +467,13 @@
 
   function showAwards(on) {
     const el = $('#awards');
-    if (!on) return el.classList.add('hidden');
+    if (!on) { el.classList.add('hidden'); return maybeReload(); }
     const card = (what, a, why) => a
-      ? `<div class="card"><div class="what">${what}</div><div class="who" style="color:${teams.get(a.team)?.color}">${esc(a.name)}</div><div class="why">${why(a.value)}</div></div>`
+      ? `<div class="card"><div class="what">${what}</div><div class="who" style="color:${esc(a.color ?? nodes.get(a.id)?.color ?? 'inherit')}">${esc(a.name)}</div><div class="why">${why(a.value)}</div></div>`
       : '';
     el.querySelector('.cards').innerHTML = awards
       ? card('Biggest connector', awards.connector, (v) => `${v} people met`) +
         card('Best bridge', awards.bridge, (v) => `betweenness ${v}`) +
-        card('Most diverse', awards.diverse, (v) => `${Math.floor(v)} colours met`) +
         card('Badge collector', awards.collector, (v) => `${Math.floor(v)} collector points`) +
         card('Most generous', awards.generous, (v) => `${v} ${v === 1 ? 'badge' : 'badges'} given`)
       : '<p>No data yet</p>';
@@ -377,6 +496,7 @@
     es.addEventListener('connect', (m) => onConnect(JSON.parse(m.data), true));
     es.addEventListener('rename', (m) => onRename(JSON.parse(m.data)));
     es.addEventListener('trade', (m) => onTrade(JSON.parse(m.data), true));
+    es.addEventListener('assign', (m) => onAssign(JSON.parse(m.data), true));
     es.addEventListener('badges', (m) => onBadges(JSON.parse(m.data), true));
     es.addEventListener('rules', (m) => onRules(JSON.parse(m.data)));
     es.addEventListener('config', (m) => applyConfig(JSON.parse(m.data)));
@@ -402,8 +522,7 @@
     listenForCommands();
     $('#conn').classList.add('hidden');
     const res = await fetch(`${BASE}/api/log`);
-    const { teams: ts, events } = await res.json();
-    teams = new Map(ts.map((t) => [t.id, t]));
+    const { events } = await res.json();
     reset();
     let vt = 0;
     const sched = events.map((ev, i) => {
@@ -444,8 +563,8 @@
   // ---------- sound (off until S is pressed; needs a gesture anyway) ----------
   const sound = (() => {
     let ac = null;
-    const scale = { red: 0, amber: 2, green: 4, blue: 7, violet: 9 };
-    const freq = (team, oct = 0) => 330 * 2 ** (((scale[team] ?? 5) + 12 * oct) / 12);
+    const scale = [0, 2, 4, 7, 9, 12, 14, 16]; // pentatonic, one step per palette colour
+    const freq = (n, oct = 0) => 330 * 2 ** (((scale[PALETTE.indexOf(n?.color)] ?? 5) + 12 * oct) / 12);
     function note(f, when, dur = 0.35, gain = 0.08, type = 'sine') {
       const o = ac.createOscillator(), g = ac.createGain();
       o.type = type; o.frequency.value = f;
@@ -462,12 +581,11 @@
         else if (ac.state === 'running') return ac.suspend();
         ac.resume();
       },
-      join(team) { if (this.on) note(freq(team, -1), ac.currentTime, 0.5, 0.05, 'triangle'); },
-      connect(ta, tb, bounty) {
+      join(n) { if (this.on) note(freq(n, -1), ac.currentTime, 0.5, 0.05, 'triangle'); },
+      connect(na, nb) {
         if (!this.on) return;
         const t = ac.currentTime;
-        note(freq(ta), t); note(freq(tb, 1), t + 0.09);
-        if (bounty) note(freq(tb, 2), t + 0.18, 0.6, 0.06);
+        note(freq(na), t); note(freq(nb, 1), t + 0.09);
       },
       trade(ta, tb, rare, set) {
         if (!this.on) return;
@@ -584,6 +702,7 @@
   }
 
   const cam = { x: 0, y: 0, k: 1 };
+  let camSnap = false;
   function updateCamera(t) {
     const ns = [...nodes.values()];
     const vw = W - SIDEBAR - 40, vh = H - 160;
@@ -598,17 +717,33 @@
     // Slow drift and breathing so the scene never looks frozen.
     tx += Math.sin(t / 11000) * 25; ty += Math.cos(t / 13000) * 18;
     tk *= 1 + 0.03 * Math.sin(t / 7000);
-    cam.x += (tx - cam.x) * 0.025; cam.y += (ty - cam.y) * 0.025;
-    cam.k += (tk - cam.k) * 0.02;
+    cam.x += (tx - cam.x) * (camSnap ? 1 : 0.025); cam.y += (ty - cam.y) * (camSnap ? 1 : 0.025);
+    cam.k += (tk - cam.k) * (camSnap ? 1 : 0.02);
+    camSnap = false;
   }
 
-  const NO_BOUNTIES = new Set();
+  const popOf = (n, t) => { const age = t - n.born; return age < 900 ? 1 + 1.2 * Math.sin((age / 900) * Math.PI) : 1; };
   let lastT = now();
+  // Adaptive quality: `perf.ms` is a smoothed CPU cost of frame() (sim tick
+  // included). Above LITE_ON ms the screen goes lite (smaller glows, plain
+  // fresh edges, idle sim drift ticked every other frame in big rooms); it comes back
+  // below LITE_OFF. Small rooms never get near either.
+  const LITE_ON = 13, LITE_OFF = 6;
+  const perf = { ms: 0, lite: false, frames: 0, sec: {} }; // sec: smoothed ms per stage
+  let lapT = 0;
+  const lap = (name) => { const t = now(); perf.sec[name] = (perf.sec[name] ?? 0) * 0.95 + (t - lapT) * 0.05; lapT = t; };
   function frame(t) {
+    const w0 = now();
+    lapT = w0;
     const dt = Math.min(100, t - lastT);
     lastT = t;
+    perf.frames++;
     stepReplay(dt);
+    flushSim();
+    if (!(perf.lite && nodes.size > 250 && sim.alpha() < 0.3 && perf.frames & 1)) sim.tick(); // lite: halve the idle drift's tick rate
+    lap('sim');
     updateCamera(t);
+    const lite = perf.lite;
 
     ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
     ctx.clearRect(0, 0, W, H);
@@ -616,6 +751,7 @@
     const toScreen = (x, y) => [(x - cam.x) * cam.k + cx, (y - cam.y) * cam.k + cy];
     ctx.setTransform(DPR * cam.k, 0, 0, DPR * cam.k, DPR * (cx - cam.x * cam.k), DPR * (cy - cam.y * cam.k));
 
+    lap('pre');
     // Edges: one batched path for the settled ones, individually for fresh ones.
     ctx.lineCap = 'round';
     ctx.globalCompositeOperation = 'lighter';
@@ -631,10 +767,13 @@
     ctx.stroke();
     for (const l of fresh) {
       const f = 1 - (t - l.born) / 4000;
-      const grad = ctx.createLinearGradient(l.source.x, l.source.y, l.target.x, l.target.y);
-      grad.addColorStop(0, colorOf(l.source));
-      grad.addColorStop(1, colorOf(l.target));
-      ctx.strokeStyle = grad;
+      if (lite) ctx.strokeStyle = colorOf(l.source);
+      else {
+        const grad = ctx.createLinearGradient(l.source.x, l.source.y, l.target.x, l.target.y);
+        grad.addColorStop(0, colorOf(l.source));
+        grad.addColorStop(1, colorOf(l.target));
+        ctx.strokeStyle = grad;
+      }
       ctx.globalAlpha = 0.25 + 0.75 * f;
       ctx.lineWidth = (1.4 + 4 * f * f) / cam.k;
       ctx.beginPath();
@@ -644,53 +783,59 @@
     }
     ctx.globalAlpha = 1;
 
+    lap('edges');
     // Nodes: glow (additive), then solid core.
-    const bset = catalog ? NO_BOUNTIES : new Set(bounties);
     for (const n of nodes.values()) {
       const age = t - n.born;
       const pop = age < 900 ? 1 + 1.2 * Math.sin((age / 900) * Math.PI) : 1;
       const act = Math.max(0, 1 - (t - n.active) / 3000);
       const r = radius(n) * pop;
-      const gs = r * (4.5 + 3 * act + (age < 2000 ? 4 * (1 - age / 2000) : 0));
+      const gs = r * (4.5 + 3 * act + (age < 2000 ? 4 * (1 - age / 2000) : 0)) * (lite ? 0.7 : 1);
       ctx.globalAlpha = 0.55 + 0.45 * act;
       ctx.drawImage(glow(colorOf(n)), n.x - gs / 2, n.y - gs / 2, gs, gs);
     }
     ctx.globalAlpha = 1;
     ctx.globalCompositeOperation = 'source-over';
+    // Cores are batched into one path per colour (a fill per node is the
+    // expensive part at hundreds of nodes), then one path of white centres.
+    const cores = new Map();
     for (const n of nodes.values()) {
-      const age = t - n.born;
-      const pop = age < 900 ? 1 + 1.2 * Math.sin((age / 900) * Math.PI) : 1;
-      ctx.beginPath();
-      ctx.arc(n.x, n.y, radius(n) * 0.6 * pop, 0, Math.PI * 2);
-      ctx.fillStyle = colorOf(n);
-      ctx.fill();
-      if (n.degree) { // hot white centre grows with connections
-        ctx.beginPath();
-        ctx.arc(n.x, n.y, radius(n) * 0.3 * pop, 0, Math.PI * 2);
-        ctx.fillStyle = '#ffffff';
-        ctx.fill();
-      }
-      if (bset.has(n.id)) {
-        const rr = radius(n) + 9 + 2 * Math.sin(t / 250);
-        ctx.save();
-        ctx.translate(n.x, n.y);
-        ctx.rotate(t / 1500);
-        ctx.setLineDash([6 / cam.k, 5 / cam.k]);
-        ctx.strokeStyle = '#ffd166';
-        ctx.lineWidth = 2.5 / cam.k;
-        ctx.beginPath();
-        ctx.arc(0, 0, rr, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.restore();
-      }
+      const c = colorOf(n);
+      let path = cores.get(c);
+      if (!path) cores.set(c, (path = new Path2D()));
+      const r = radius(n) * 0.6 * popOf(n, t);
+      path.moveTo(n.x + r, n.y);
+      path.arc(n.x, n.y, r, 0, Math.PI * 2);
     }
+    for (const [c, path] of cores) { ctx.fillStyle = c; ctx.fill(path); }
+    const centres = new Path2D(); // hot white centre grows with connections
+    for (const n of nodes.values()) {
+      if (!n.degree) continue;
+      const r = radius(n) * 0.3 * popOf(n, t);
+      centres.moveTo(n.x + r, n.y);
+      centres.arc(n.x, n.y, r, 0, Math.PI * 2);
+    }
+    ctx.fillStyle = '#ffffff';
+    ctx.fill(centres);
+    // Role holders (sponsor booth staff, speakers, organizers): a thin ring in the role's tint.
+    ctx.lineWidth = 2 / cam.k;
+    for (const n of nodes.values()) {
+      if (!n.roles.length) continue;
+      ctx.strokeStyle = ROLE_TINT[n.roles[0].role] ?? '#ffd166';
+      ctx.globalAlpha = 0.75 + 0.25 * Math.sin(t / 600);
+      ctx.beginPath();
+      ctx.arc(n.x, n.y, radius(n) + 5, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
 
+    lap('nodes');
     // Effects: birth/bounty rings, sparks running along new edges.
     ctx.globalCompositeOperation = 'lighter';
     for (let i = effects.length - 1; i >= 0; i--) {
       const e = effects[i];
       const p = (t - e.t0) / e.dur;
-      if (p >= 1) { effects.splice(i, 1); continue; }
+      if (p >= 1) { effects.splice(i, 1); fxCount[e.kind]--; continue; }
       if (p < 0) continue; // scheduled to start later
       if (e.kind === 'ring') {
         const n = nodes.get(e.id);
@@ -801,45 +946,64 @@
     ctx.globalAlpha = 1;
     ctx.globalCompositeOperation = 'source-over';
 
+    lap('fx');
     // Labels in screen space so they stay readable at any zoom; fade in/out.
     ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
     const top = new Set([...nodes.values()].sort((x, y) => y.score - x.score).slice(0, 5).filter((n) => n.score > 0).map((n) => n.id));
     const few = nodes.size <= 25;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'top';
-    // Greedy placement, most important first; a label that would overlap one
-    // already placed fades out instead of drawing on top of it.
+    // Greedy placement, most important first (shown labels get a little
+    // stickiness so they don't flicker). A wanted label that would overlap one
+    // already placed fades out; a fading label that would overlap is dropped
+    // at once, so no two drawn labels ever overlap. In big rooms only the
+    // `budget` most important names are shown at a time.
     const placed = [];
+    let budget = nodes.size <= 60 ? Infinity : Math.max(16, Math.round((W - SIDEBAR) * H / 50000));
     const ordered = [...nodes.values()].map((n) => {
       const recent = t - n.active < 6000 || t - n.born < 6000;
-      n.labelWant = recent || bset.has(n.id) ? 1 : top.has(n.id) ? 0.85 : few ? 0.6 : 0;
-      n.labelPri = n.labelWant + (recent ? 1 - (t - n.active) / 6000 : 0);
+      n.labelWant = recent ? 1 : top.has(n.id) ? 0.85 : n.roles.length ? 0.7 : few ? 0.6 : 0;
+      n.labelPri = n.labelWant + (recent ? 1 - (t - n.active) / 6000 : 0) + (n.labelWant ? 0.3 * n.labelA : 0);
       return n;
     }).sort((x, y) => y.labelPri - x.labelPri);
     for (const n of ordered) {
+      let want = n.labelWant;
+      if (!want && n.labelA < 0.02) continue;
       const [sx, sy] = toScreen(n.x, n.y);
       const size = Math.round(13 + Math.min(9, n.degree * 0.8));
       ctx.font = `${n.degree > 4 ? 700 : 500} ${size}px ui-rounded, "SF Pro Rounded", system-ui, sans-serif`;
-      let want = n.labelWant;
-      if (want > 0) {
-        const w = ctx.measureText(n.name).width + 16, h = size + 4;
-        const box = { x0: sx - w / 2, x1: sx + w / 2, y0: sy + radius(n) * cam.k + 6, y1: sy + radius(n) * cam.k + 6 + h };
-        if (placed.some((b) => b.x0 < box.x1 && box.x0 < b.x1 && b.y0 < box.y1 && box.y0 < b.y1)) want = 0;
-        else placed.push(box);
-      }
+      const wkey = `${ctx.font}|${n.name}`; // measureText per label per frame adds up in big rooms
+      if (n.labelWKey !== wkey) { n.labelWKey = wkey; n.labelW = ctx.measureText(n.name).width; }
+      const role = n.roles[0];
+      const icon = role ? size + 4 : 0; // role holders get their badge before the name
+      const w = n.labelW + 16 + icon, h = size + 4;
+      const box = { x0: sx - w / 2, x1: sx + w / 2, y0: sy + radius(n) * cam.k + 6, y1: sy + radius(n) * cam.k + 6 + h };
+      const clash = placed.some((b) => b.x0 < box.x1 && box.x0 < b.x1 && b.y0 < box.y1 && box.y0 < b.y1);
+      if (want > 0 && (clash || budget <= 0)) want = 0;
+      else if (want > 0) budget--;
+      if (!want && clash) { n.labelA = 0; continue; }
       n.labelA += (want - n.labelA) * (want > n.labelA ? 0.08 : 0.04);
       if (n.labelA < 0.02) continue;
+      placed.push(box);
       ctx.globalAlpha = n.labelA;
       ctx.lineWidth = 4;
       ctx.strokeStyle = 'rgba(5,6,13,0.85)';
       const ly = sy + radius(n) * cam.k + 6;
-      const label = bset.has(n.id) ? `★ ${n.name}` : n.name;
-      ctx.strokeText(label, sx, ly);
-      ctx.fillStyle = bset.has(n.id) ? '#ffd166' : '#e9ecff';
-      ctx.fillText(label, sx, ly);
+      const tx = sx + icon / 2;
+      ctx.strokeText(n.name, tx, ly);
+      ctx.fillStyle = role ? ROLE_TINT[role.role] ?? '#e9ecff' : '#e9ecff';
+      ctx.fillText(n.name, tx, ly);
+      if (role) {
+        const sp = badgeSprite(role.id);
+        if (sp) ctx.drawImage(sp, tx - n.labelW / 2 - icon, ly - 2, size + 2, size + 2);
+      }
     }
     ctx.globalAlpha = 1;
 
+    lap('labels');
+    perf.ms += (now() - w0 - perf.ms) * 0.05;
+    if (!perf.lite && perf.ms > LITE_ON && nodes.size > 60) perf.lite = true;
+    else if (perf.lite && perf.ms < LITE_OFF) perf.lite = false;
     requestAnimationFrame(frame);
   }
 
@@ -864,7 +1028,7 @@
     flashTimer = setTimeout(() => !replay && setMode(''), 1200);
   }
 
-  window.mingle = { nodes, get links() { return links; }, get bounties() { return bounties; }, get catalog() { return catalog; }, sim, get es() { return es; }, onJoin, onConnect, onTrade, onBadges, onEvent };
+  window.mingle = { nodes, perf, effects, get tickQueue() { return tickQ.length; }, get links() { return links; }, get catalog() { return catalog; }, sim, get es() { return es; }, onJoin, onConnect, onTrade, onBadges, onEvent, applyConfig };
 
   // ---------- go ----------
   renderJoinQr();

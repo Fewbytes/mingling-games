@@ -1,17 +1,17 @@
 #!/usr/bin/env node
 // Fake attendees for testing the display. Joins N players over time, then has
-// them meet each other with a mild bias toward their own colour and toward
-// popular people, like a real room. Local dev (.dev.vars) has rate limits off.
+// them meet each other with a mild bias toward popular people, like a real
+// room. Local dev (.dev.vars) has rate limits off.
 //
-// In badge mode each fake player reads its own holdings/wants from /api/me
-// (refreshed only when it acts), and the sim keeps a possibly stale map of
-// badge -> holders built from those views, like asking around the room. With
-// probability --hunt a player scans someone it believes holds a badge it
-// wants; otherwise it meets a random new person as in plain mode.
+// Each fake player reads its own holdings/wants from /api/me (refreshed only
+// when it acts), and the sim keeps a possibly stale map of badge -> holders
+// built from those views, like asking around the room. With probability
+// --hunt a player scans someone it believes holds a badge it wants;
+// otherwise it meets a random new person.
 //
 //   node scripts/simulate.js --n 60 --rate 1.5 --url http://localhost:8787/e/<event>
 //   node scripts/simulate.js --n 30 --rate 10 --url http://localhost:8787/e/<event> \
-//     --badges emoji,databases --admin dev        # turn badge mode on first
+//     --badges emoji,databases --admin dev        # set the badge theme first
 import { parseArgs } from 'node:util';
 import { qrTarget, rotatingCode, windowOf, CODE_PERIOD_MS } from '../public/rotate.js';
 
@@ -22,9 +22,9 @@ const { values: opt } = parseArgs({
     rate: { type: 'string', default: '1' }, // events per second
     joinSpread: { type: 'string', default: '0.4' }, // share of the run spent on joins
     max: { type: 'string', default: '0' }, // stop after this many connections (0 = ~3 per person)
-    hunt: { type: 'string', default: '0.6' }, // badge mode: chance a player goes after a known holder
-    swap: { type: 'string', default: '0.1' }, // badge mode: chance to swap a want nobody seems to hold
-    badges: { type: 'string' }, // comma list of pack ids: turn badge mode on (needs --admin)
+    hunt: { type: 'string', default: '0.6' }, // chance a player goes after a known holder
+    swap: { type: 'string', default: '0.1' }, // chance to swap a want nobody seems to hold
+    badges: { type: 'string' }, // comma list of pack ids: set the badge theme (needs --admin)
     rare: { type: 'string' }, // comma list of badge ids to mark rare (with --badges)
     admin: { type: 'string' }, // admin token for --badges
   },
@@ -39,7 +39,6 @@ const list = (v) => (v ?? '').split(',').map((x) => x.trim()).filter(Boolean);
 const FIRST = ['Ada', 'Ben', 'Chen', 'Dana', 'Eli', 'Fatma', 'Gil', 'Hana', 'Ido', 'Jo', 'Kai', 'Lior', 'Maya', 'Noa', 'Omer',
   'Priya', 'Quinn', 'Roni', 'Sam', 'Tal', 'Uri', 'Vera', 'Wen', 'Xavi', 'Yael', 'Zoe', 'Avi', 'Bea', 'Coby', 'Dror'];
 const TOPICS = ['Rust', 'Kubernetes', 'LLMs', 'Postgres', 'Go', 'Observability', 'Frontend', 'Security', 'Data', 'SRE', ''];
-const TEAMS = ['red', 'amber', 'green', 'blue', 'violet'];
 const pick = (a) => a[Math.floor(Math.random() * a.length)];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -72,8 +71,8 @@ const reject = (r) => {
 // Apply a /api/me payload to our copy of the player and the holders map.
 function learn(p, me) {
   if (me?.codeDigits) codeDigits = me.codeDigits;
-  if (!Array.isArray(me?.holds)) { p.holds = null; p.wants = []; return; } // not badge mode
-  for (const b of p.holds ?? []) holdersOf.get(b)?.delete(p.id);
+  if (!me?.holds) return;
+  for (const b of p.holds) holdersOf.get(b)?.delete(p.id);
   p.holds = new Set(me.holds.map((b) => b.id));
   for (const b of p.holds) { if (!holdersOf.has(b)) holdersOf.set(b, new Set()); holdersOf.get(b).add(p.id); }
   p.wants = me.wants.map((b) => b.id);
@@ -87,14 +86,14 @@ async function refresh(p) {
 
 async function join(i) {
   const name = `${pick(FIRST)} ${String.fromCharCode(65 + (i % 26))}.`;
-  const r = await api('/api/join', { name, team: pick(TEAMS), topic: pick(TOPICS) });
+  const r = await api('/api/join', { name, topic: pick(TOPICS) });
   if (r.status !== 200) throw new Error(`join failed: ${JSON.stringify(r.body)}`);
   const me = await (await fetch(`${opt.url}/api/me`, { headers: { authorization: `Bearer ${r.body.token}` } })).json();
-  const p = { ...r.body, team: me.team, degree: 0, holds: null, wants: [], swapAt: 0 };
+  const p = { ...r.body, degree: 0, holds: new Set(), wants: [], swapAt: 0 };
   learn(p, me);
   players.push(p);
   byId.set(p.id, p);
-  console.log(`+ ${name} (${me.team})${p.holds ? `  holds ${[...p.holds].join(' ')}  wants ${p.wants.join(' ')}` : ''}`);
+  console.log(`+ ${name}  holds ${[...p.holds].join(' ')}  wants ${p.wants.join(' ')}`);
 }
 
 // Someone a believes holds a badge a wants (any want, any known holder).
@@ -120,14 +119,14 @@ async function maybeSwap(a) {
 async function connect() {
   if (players.length < 2) return false;
   const a = pick(players);
-  if (a.holds) await maybeSwap(a);
-  let b = a.holds && Math.random() < HUNT ? huntTarget(a) : null;
+  await maybeSwap(a);
+  let b = Math.random() < HUNT ? huntTarget(a) : null;
   if (b) stats.hunts++;
   else {
-    // Weighted choice: same colour x3, popularity +1 per connection.
+    // Weighted choice: popularity +1 per connection.
     const cands = players.filter((q) => q !== a && !met.has(key(a.id, q.id)));
     if (!cands.length) return false;
-    const w = cands.map((q) => (q.team === a.team ? 3 : 1) * (1 + q.degree));
+    const w = cands.map((q) => 1 + q.degree);
     let x = Math.random() * w.reduce((s, v) => s + v, 0);
     b = cands.find((_, i) => (x -= w[i]) <= 0) ?? cands.at(-1);
   }
@@ -147,7 +146,7 @@ async function connect() {
   if (r.status !== 200) {
     reject(r);
     if (r.body?.error === 'dupe') { met.add(key(a.id, b.id)); stats.huntMiss++; }
-    if (a.holds) await refresh(a);
+    await refresh(a);
     return false;
   }
   const isNew = r.body.met !== false;
@@ -158,12 +157,10 @@ async function connect() {
     if (t.rare) stats.rare++;
     stats.sets += t.sets?.length ?? 0;
   }
-  console.log(`  ${a.id} <-> ${b.id}${isNew ? '' : ' (again)'}${r.body.bounty ? '  ★ bounty' : ''}`
+  console.log(`  ${a.id} <-> ${b.id}${isNew ? '' : ' (again)'}`
     + `${t ? `  trade ${t.badge}${t.rare ? ' (rare)' : ''}${t.sets?.length ? `  set ${t.sets.join(',')}` : ''}` : ''}`);
-  if (a.holds) {
-    await refresh(a);
-    if (t) await refresh(b); // the giver's phone shows their fresh badge
-  }
+  await refresh(a);
+  if (t) await refresh(b); // the giver's phone shows their fresh badge
   return isNew ? 'connect' : t ? 'trade' : false;
 }
 
@@ -172,11 +169,11 @@ if (opt.badges) {
   const res = await fetch(`${opt.url}/api/admin/badges`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', authorization: `Bearer ${opt.admin}` },
-    body: JSON.stringify({ enabled: true, packs: list(opt.badges), rare: list(opt.rare) }),
+    body: JSON.stringify({ packs: list(opt.badges), rare: list(opt.rare) }),
   });
   const body = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(`badges failed: ${res.status} ${JSON.stringify(body)}`);
-  console.log(`badge mode on: ${body.count} badges from ${opt.badges}`);
+  console.log(`badge theme: ${body.count} badges from ${opt.badges}`);
 }
 
 const totalEvents = N + MAX_EDGES;
@@ -189,21 +186,18 @@ while (joined < N || edges < MAX_EDGES) {
     const did = await connect();
     if (did === 'connect') edges++;
     idle = did ? 0 : idle + 1;
-    // Nobody left to meet (plain), or a long run of fruitless turns (badges).
-    if (joined >= N && (!did && !players.some((p) => p.holds) || idle >= 50)) break;
+    // A long run of fruitless turns: nobody left to meet or trade with.
+    if (joined >= N && idle >= 50) break;
   }
   step++;
   await sleep((1000 / RATE) * (0.4 + Math.random() * 1.2));
 }
-if (players.some((p) => p.holds)) {
+if (players.length) {
   const rj = Object.entries(stats.rejects).map(([k, v]) => `${k}=${v}`).join(' ') || 'none';
   console.log(`badges: ${stats.trades} trades (${stats.rare} rare), ${stats.sets} sets completed, ${stats.swaps} swaps, `
     + `${stats.hunts} hunts (${stats.huntMiss} stale), rejections: ${rj}`);
-  const bp = players.filter((p) => p.holds);
-  console.log(`badges (as last seen): ${bp.filter((p) => !p.wants.length).length}/${bp.length} players hunting nothing, `
-    + `avg ${(bp.reduce((n, p) => n + p.holds.size, 0) / bp.length).toFixed(1)} held`);
-} else if (Object.keys(stats.rejects).length) {
-  console.log(`rejections: ${Object.entries(stats.rejects).map(([k, v]) => `${k}=${v}`).join(' ')}`);
+  console.log(`badges (as last seen): ${players.filter((p) => !p.wants.length).length}/${players.length} players hunting nothing, `
+    + `avg ${(players.reduce((n, p) => n + p.holds.size, 0) / players.length).toFixed(1)} held`);
 }
 const codeSummary = Object.entries(stats.codes)
   .map(([d, c]) => `${d}-digit ${c.ok}/${c.tries} ok, ${c.ambiguous} ambiguous`).join('; ');

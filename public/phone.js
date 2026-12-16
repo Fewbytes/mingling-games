@@ -1,5 +1,5 @@
 /* global qrcode, jsQR */
-// Phone client: join, show my QR, scan others, track my goals.
+// Phone client: join, show my QR and badges, scan others to trade.
 import { QR_PERIOD_MS, CODE_PERIOD_MS, windowOf, qrToken, rotatingCode } from '/rotate.js';
 
 (() => {
@@ -12,14 +12,7 @@ import { QR_PERIOD_MS, CODE_PERIOD_MS, windowOf, qrToken, rotatingCode } from '/
   const STORE = `mingle.player:${ROOM}`;
   const PENDING = `mingle.pending:${ROOM}`;
   const CLAIM = `mingle.claim:${ROOM}`; // staff link (?claim=) waiting for a join
-  const TEAMS = [ // mirrors server/game.js TEAMS
-    { id: 'red', label: 'Red', color: '#ff5b6e' },
-    { id: 'amber', label: 'Amber', color: '#ffb547' },
-    { id: 'green', label: 'Green', color: '#4fe08a' },
-    { id: 'blue', label: 'Blue', color: '#4aa8ff' },
-    { id: 'violet', label: 'Violet', color: '#b77bff' },
-  ];
-  const teamColor = (id) => TEAMS.find((t) => t.id === id)?.color ?? '#888';
+  const colorOf = (p) => p?.color ?? '#888'; // decorative, assigned by join order
 
   let me = load();
   let state = null; // last /api/me
@@ -53,8 +46,6 @@ import { QR_PERIOD_MS, CODE_PERIOD_MS, windowOf, qrToken, rotatingCode } from '/
 
   function showJoin() {
     show('v-join');
-    $('#colours').innerHTML = TEAMS.map((t) =>
-      `<label title="${t.label}"><input type="radio" name="team" value="${t.id}"><span style="--c:${t.color}"></span></label>`).join('');
     renderLogin();
   }
 
@@ -141,28 +132,18 @@ import { QR_PERIOD_MS, CODE_PERIOD_MS, windowOf, qrToken, rotatingCode } from '/
     const prev = state;
     state = s;
     noteBuild(s.build);
-    document.documentElement.style.setProperty('--me', teamColor(s.team));
+    document.documentElement.style.setProperty('--me', colorOf(s));
     $('#me-name').textContent = s.name;
-    $('#me-sub').textContent = `#${s.rank} of ${s.of}${s.topic ? ` · ${s.topic}` : ''}`;
+    $('#me-sub').textContent = `${s.host ? 'Host · visitors collect from you' : `#${s.rank} of ${s.of}`}${s.topic ? ` · ${s.topic}` : ''}`;
     const sc = $('#me-score');
     sc.textContent = s.score;
     if (prev && prev.score !== s.score) { sc.classList.remove('bump'); void sc.offsetWidth; sc.classList.add('bump'); }
     renderBadges(s, prev);
-    $('#bounty-list').replaceChildren(...s.bounties.map(person));
-    $('#you-bounty').classList.toggle('hidden', !s.isBounty);
     $('#met-count').textContent = s.met.length ? `${s.met.length}` : '';
     $('#met-list').replaceChildren(...s.met.slice().reverse().map(person));
-    $('#rainbow-pts').textContent = s.rainbow ? 'done! +5' : '+5';
-    $('#colour-goal').replaceChildren(...s.colours.map((c) => {
-      const el = document.createElement('span');
-      el.className = c.met ? 'met' : '';
-      el.style.setProperty('--c', c.color);
-      el.append(document.createElement('i'), c.label);
-      return el;
-    }));
   }
 
-  // ---------- badges (only when the event runs badge mode: /api/me has holds) ----------
+  // ---------- badges ----------
   function badgeEl(b, cls = '') {
     const el = document.createElement('span');
     el.className = `bdg${cls ? ` ${cls}` : ''}${b.rare ? ' rare' : ''}`;
@@ -183,22 +164,17 @@ import { QR_PERIOD_MS, CODE_PERIOD_MS, windowOf, qrToken, rotatingCode } from '/
 
   let badgeKey = '';
   function renderBadges(s, prev) {
-    const on = Array.isArray(s.holds);
-    $('#have').classList.toggle('hidden', !on);
-    $('#hunt-card').classList.toggle('hidden', !on);
-    $('#sets-card').classList.toggle('hidden', !on || !s.sets?.length);
-    $('#bounty-card').classList.toggle('hidden', on);
-    if (!on) { badgeKey = ''; return; }
-    if (prev?.holds && s.given > (prev.given ?? 0)) noticeGiven(prev, s);
+    $('#sets-card').classList.toggle('hidden', !s.sets.length);
+    if (prev && s.given > prev.given) noticeGiven(prev, s);
     // Rebuild only when something changed, so "new badge" pops play once.
     const key = JSON.stringify([s.holds, s.wants, s.sets, s.collected]);
     if (key === badgeKey) return tickSwap();
     badgeKey = key;
 
-    const had = new Set(prev?.holds?.map((b) => b.id) ?? []);
+    const had = new Set(prev?.holds.map((b) => b.id));
     $('#have-list').replaceChildren(...s.holds.map((b) => {
       const f = document.createElement('figure');
-      if (prev?.holds && !had.has(b.id)) f.classList.add('new');
+      if (prev && !had.has(b.id)) f.classList.add('new');
       const cap = document.createElement('figcaption');
       cap.textContent = b.label;
       const el = badgeEl(b);
@@ -221,9 +197,8 @@ import { QR_PERIOD_MS, CODE_PERIOD_MS, windowOf, qrToken, rotatingCode } from '/
     $('#role-note').textContent = roles.length
       ? `Visitors collect a copy of your ${roles.map((b) => b.label).join(' / ')} badge${roles.length > 1 ? 's' : ''}. You keep ${roles.length > 1 ? 'them' : 'it'}.`
       : '';
-    const coll = s.collected ?? [];
-    $('#collected').classList.toggle('hidden', !coll.length);
-    $('#collected-list').replaceChildren(...coll.map((b) => badgeEl(b, 'sm')));
+    $('#collected').classList.toggle('hidden', !s.collected.length);
+    $('#collected-list').replaceChildren(...s.collected.map((b) => badgeEl(b, 'sm')));
 
     $('#hunt-list').replaceChildren(...s.wants.map((b) => {
       const li = document.createElement('li');
@@ -250,7 +225,7 @@ import { QR_PERIOD_MS, CODE_PERIOD_MS, windowOf, qrToken, rotatingCode } from '/
       return li;
     }));
 
-    const sets = s.sets ?? [];
+    const sets = s.sets;
     $('#sets-count').textContent = sets.length ? `${sets.filter((x) => x.done).length}/${sets.length} done` : '';
     $('#set-list').replaceChildren(...sets.map((set) => {
       const li = document.createElement('li');
@@ -281,12 +256,12 @@ import { QR_PERIOD_MS, CODE_PERIOD_MS, windowOf, qrToken, rotatingCode } from '/
     if (got.length) msg += ` · new: ${got.map(badgeText).join(', ')}`;
     if (pts > 0) msg += ` +${pts}`;
     toast(msg, 'gold');
-    burst(['#ffd166', '#ffffff', teamColor(s.team)]);
+    burst(['#ffd166', '#ffffff', colorOf(s)]);
   }
 
   let swapping = false;
   function tickSwap() {
-    if (!state?.holds) return;
+    if (!state) return;
     const wait = (state.swapAt || 0) - now();
     const secs = Math.ceil(wait / 1000);
     const label = wait > 0 ? `⏳ ${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}` : 'Swap';
@@ -327,8 +302,6 @@ import { QR_PERIOD_MS, CODE_PERIOD_MS, windowOf, qrToken, rotatingCode } from '/
     if (tr.rare) extra.push('Rare badge ×2');
     for (const id of tr.sets ?? []) extra.push(`Set ${state?.sets?.find((x) => x.id === id)?.label ?? id} complete!`);
     if (r.met) extra.push('New connection');
-    if (r.bounty) extra.push('★ bounty bonus');
-    if (r.rainbow) extra.push('🌈 every colour!');
     $('#trade-extra').textContent = extra.join(' · ');
     $('#v-trade').classList.remove('hidden');
     clearTimeout(tradeTimer);
@@ -352,7 +325,7 @@ import { QR_PERIOD_MS, CODE_PERIOD_MS, windowOf, qrToken, rotatingCode } from '/
       $('#trade-extra').textContent = `Visitors hunting ${badgeText(b)} will scan you. They collect a copy; you keep it.`;
       $('#v-trade').classList.remove('hidden');
       clearTimeout(tradeTimer);
-      burst(['#ffd166', '#ffffff', teamColor(s.team)]);
+      burst(['#ffd166', '#ffffff', colorOf(s)]);
     } catch (err) {
       if (err.status >= 400 && err.status < 500 && err.status !== 429) localStorage.removeItem(CLAIM);
       toast(err.code === 'bad_claim' ? 'That staff link is not valid for this event. Ask the organizers for a new one.' : err.message, 'bad');
@@ -380,11 +353,11 @@ import { QR_PERIOD_MS, CODE_PERIOD_MS, windowOf, qrToken, rotatingCode } from '/
       badge.src = p.avatar;
       badge.alt = '';
       badge.referrerPolicy = 'no-referrer';
-      badge.style.boxShadow = `0 0 0 2px ${teamColor(p.team)}`;
+      badge.style.boxShadow = `0 0 0 2px ${colorOf(p)}`;
     } else {
       badge = document.createElement('span');
       badge.className = 'dot';
-      badge.style.background = teamColor(p.team);
+      badge.style.background = colorOf(p);
     }
     let name = document.createTextNode(p.name);
     if (p.link) {
@@ -443,13 +416,10 @@ import { QR_PERIOD_MS, CODE_PERIOD_MS, windowOf, qrToken, rotatingCode } from '/
       const r = await api('/api/connect', { target });
       if (r.trade) {
         showTrade(r);
-        burst(['#ffd166', '#ffffff', teamColor(state?.team), teamColor(r.with.team), '#ffd166']);
+        burst(['#ffd166', '#ffffff', colorOf(state), colorOf(r.with), '#ffd166']);
       } else {
-        let msg = `You met ${r.with.name}! +${r.pts}`;
-        if (r.bounty) msg += ' ★ bounty bonus';
-        if (r.rainbow) msg += ' 🌈 every colour!';
-        toast(msg, r.bounty || r.rainbow ? 'gold' : '');
-        burst([teamColor(state?.team), teamColor(r.with.team), '#ffd166', '#ffffff']);
+        toast(`You met ${r.with.name}! +${r.pts}`);
+        burst([colorOf(state), colorOf(r.with), '#ffd166', '#ffffff']);
       }
       refresh();
       return true;
@@ -554,7 +524,7 @@ import { QR_PERIOD_MS, CODE_PERIOD_MS, windowOf, qrToken, rotatingCode } from '/
     btn.disabled = true;
     try {
       const r = await api('/api/join', {
-        name: f.get('name'), team: f.get('team'), topic: f.get('topic'),
+        name: f.get('name'), topic: f.get('topic'),
         link: f.get('link'), share: f.get('share') === 'on', prefill: prefillId,
       });
       if (f.get('link') && f.get('share') === 'on' && !/linkedin\.com|github\.com|x\.com|twitter\.com/i.test(f.get('link'))) {

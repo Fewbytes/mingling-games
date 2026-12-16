@@ -121,16 +121,16 @@ test('swap replaces a wanted badge and has a cooldown', () => {
   assert.throws(() => g.newSwapEvent(ps[0].token, 'nope', now() + 1e9), (e) => e.code === 'bad_badge');
 });
 
-test('no bounties in badge mode; stats expose most wanted', () => {
+test('stats expose most wanted, trades and badge awards', () => {
   const { g, scan } = setup(6);
   scan(0, 1);
-  assert.deepEqual(g.bounties, []);
   const st = g.stats();
+  assert.equal('bounties' in st || 'teams' in st, false);
   assert.ok(Array.isArray(st.mostWanted) && st.mostWanted.length > 0);
   assert.ok('collector' in st.awards);
 });
 
-test('turning badges on mid-game deals to existing players', () => {
+test('a badge theme set mid-game (old logs, theme change) deals to players without badges', () => {
   const g = new Game();
   for (let i = 0; i < 5; i++) g.apply(g.newJoinEvent({ name: `P${i}` }, i));
   const ev = g.newBadgesEvent(CATALOG, 10);
@@ -139,8 +139,10 @@ test('turning badges on mid-game deals to existing players', () => {
     assert.equal(p.holds.size, 3);
     assert.equal(p.wants.length, 2);
   }
-  g.apply(g.newBadgesEvent(null, 11));
-  assert.equal(g.catalog, null);
+  assert.throws(() => g.newBadgesEvent(null, 11), (e) => e.code === 'bad_badges');
+  // older logs could contain an "off" event: it is ignored on replay
+  assert.equal(g.apply({ t: 12, type: 'badges', a: 'operator', attrs: { catalog: null } }), null);
+  assert.ok(g.catalog);
 });
 
 test('replaying the raw log rebuilds identical badge state', () => {
@@ -177,7 +179,7 @@ test('role badges: assigned only, copied on trade, receiver only scores, not re-
     assert.equal(out.trade.badge, 'custom.acme');
     assert.equal(out.trade.role, 'sponsor');
     assert.equal(out.trade.gift, null);
-    assert.equal(out.pts[P(0).id], 1, 'staff: connection point only');
+    assert.equal(out.pts[P(0).id], 0, 'staff: no points from visitors who came for the badge');
     assert.equal(out.pts[P(i).id], 1 + 3);
     assert.ok(P(0).holds.has('custom.acme'));
     assert.ok(!P(i).holds.has('custom.acme') && P(i).collected.has('custom.acme'));
@@ -186,6 +188,12 @@ test('role badges: assigned only, copied on trade, receiver only scores, not re-
   P(3).wants = ['custom.acme'];
   assert.equal(g.planTrade(P(3), P(1), 30), null);
   assert.ok(!g.chooseWants(P(1), 10, 30).includes('custom.acme'));
+  // staff are hosts: off the leaderboard, no rank
+  assert.ok(!g.leaderboard(Infinity).some((x) => x.id === P(0).id));
+  assert.equal(g.me(ps[0].token).host, true);
+  assert.equal(g.me(ps[0].token).rank, 0);
+  assert.equal(g.me(ps[1].token).of, 3);
   commit(g.newAssignEvent(ps[0].id, 'custom.acme', false, 40));
+  assert.equal(g.me(ps[0].token).host, false);
   assert.equal(g.publicPlayer(P(0)).roles, undefined);
 });

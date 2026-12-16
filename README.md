@@ -15,14 +15,14 @@ Production: **https://mingling.fewbytes.com**. It runs many events side by side,
 
 ![Big screen in badge mode: people meet, badges fly along new links, the most-wanted panel updates](docs/display-badges.gif)
 
-<img src="docs/phone.png" alt="Phone view: personal QR code, score, bounties and colour goal" width="300" align="right">
+<img src="docs/phone-badges.png" alt="Phone view: rotating QR code, number code, held badges and the badges to hunt" width="300" align="right">
 
-**Big screen** (above): the graph, the leaderboard, ★ bounties, colour totals, a ticker of new connections, and a QR code to join. **Phone** (right): your rotating QR code and number code, scanning, your score and rank, bounties, the meet-every-colour goal, and the people you've met.
+**Big screen** (above): the graph with badges flying along new links, the leaderboard, the most-wanted badges, a ticker of trades and connections, and a QR code to join. **Phone** (right): your rotating QR code and number code, the badges you hold and the ones you hunt, scanning, sets, your score and rank, and the people you've met.
 
 <br clear="right">
 
-- **Phone** (`/e/<event>/`): a phone keeps a separate player for each event. Join with a name, a colour, and optionally a topic and a profile link. It can also fill the form from GitHub, LinkedIn or X. It shows your rotating QR code and a number code, and lets you scan other people. It also shows your score, rank, bounties, the "meet every colour" goal and the people you've met.
-- **Display** (`/e/<event>/display`): force-directed graph (d3-force on Canvas 2D) with glow, edge pulses, fading labels, camera drift and zoom-to-fit. It also has a ticker, a leaderboard, bounties, colour totals, a QR code people can scan to join, replay mode and awards.
+- **Phone** (`/e/<event>/`): a phone keeps a separate player for each event. Join with a name, and optionally a topic and a profile link. It can also fill the form from GitHub, LinkedIn or X. It shows your rotating QR code and a number code, and lets you scan other people. It also shows the badges you hold and hunt, your sets, score and rank, and the people you've met.
+- **Display** (`/e/<event>/display`): force-directed graph (d3-force on Canvas 2D) with glow, edge pulses, fading labels, camera drift and zoom-to-fit. It also has a ticker, a leaderboard, the most-wanted badges, a QR code people can scan to join, replay mode and awards.
 - **Backend** (Cloudflare):
   - A Worker (`src/worker.js`) in front of static assets. It looks up the event in D1 (`src/rooms.js`) and routes `/e/<event>/…` to that event's Durable Object.
   - One Durable Object per event, `GameRoom` (`src/room.js`), named by the event's URL id. It keeps that event's game in memory and streams updates to displays over SSE.
@@ -58,7 +58,7 @@ Both pages use the same `ADMIN_TOKEN`. For this deployment it is stored in `.adm
 - See live counts: people, connections, screens showing the display, events.
 - **Game settings** (they apply immediately and survive restarts): the event name shown (it defaults to the name set in `/admin`) on the screens and phones, whether joining is open, whether connecting is open (turn it off to freeze scores for awards), and whether the big screen shows the join QR.
 - **Big screen remote**: show or hide awards, replay the night at a chosen speed, go back to live. Commands reach every open display.
-- **Scoring**: points per connection, bounty bonus, meet-every-colour bonus, number of bounties at once. Each change is written to the event log, so replays match.
+- **Scoring**: points per connection, for receiving and giving a badge, the rare multiplier and the set bonus. Each change is written to the event log, so replays match.
 - **People**: search, open profile links, see their current number codes, give or take back role badges, and rename a player (use this to hide an inappropriate name).
 - **Data**: download the event's log as JSON (no tokens), or **reset the event** (type `RESET`). This wipes only that event. Settings are kept; scoring changes are kept if you tick the box.
 
@@ -99,14 +99,14 @@ just tail           # live logs
 
 ## Rules
 
-Every event plays the classic rules. The operator can switch on **badge trading** per event in `/e/<event>/admin`; it replaces bounties.
+Mingle Graph is a badge-trading game. Each event has a badge theme, picked in `/e/<event>/admin` (the emoji pack until the operator changes it).
 
 | | |
 |---|---|
 | New connection | +1 each (undirected, once per pair, no self-connect) |
-| Meet every colour | +5, once, for meeting someone from each of the 4 other colours |
-| Bounty (classic only) | Up to 3 least-connected people below the average degree, longest-waiting first. Meeting one gives **+2 to both** |
-| Awards | Biggest connector (degree), best bridge (betweenness centrality), most diverse (number of colours met); in badge mode also badge collector and most generous |
+| Awards | Biggest connector (degree), best bridge (betweenness centrality), badge collector, most generous |
+
+Colours on the graph and phones are decorative, assigned by join order.
 
 ### Badge trading
 
@@ -124,7 +124,7 @@ Themes are made of packs: emoji, open-source classics, programming languages, da
 
 ### Sponsors, speakers and organizers (role badges)
 
-In the Badges card, give a custom badge a role (sponsor, speaker or organizer). Role badges are never dealt at random: only people you assign hold them, and visitors who scan a holder **collect a copy** (the holder keeps it, the visitor can't pass it on). Visitors get the receive points; holders get none, so staff don't top the leaderboard. Role badges come up as hunting targets twice as often, which sends people to booths and speakers.
+In the Badges card, give a custom badge a role (sponsor, speaker or organizer). Role badges are never dealt at random: only people you assign hold them, and visitors who scan a holder **collect a copy** (the holder keeps it, the visitor can't pass it on). Visitors get the receive points. Holders are **hosts**: they earn nothing from visitors who come for their badge, and they are left out of the leaderboard and awards (their phone says "Host"). Role badges come up as hunting targets twice as often, which sends people to booths and speakers.
 
 To assign one:
 - **Staff link**: the Badges card shows a link and QR code per role badge (print them as staff cards). Booth staff, or a booth tablet that joins as "Acme booth", open it on their phone and join; they get the badge. The link is an HMAC of `ADMIN_TOKEN`, the event and the badge, so changing `ADMIN_TOKEN` invalidates printed staff cards.
@@ -143,7 +143,7 @@ Per-event paths are relative to `/e/<event>`.
 | GET | `/api/rooms` (site-wide) | active events for the picker |
 | GET · POST | `/api/admin/rooms` (site-wide) + bearer `ADMIN_TOKEN` | list all events with counts · create `{name, slug?}` |
 | PATCH | `/api/admin/rooms/<event>` (site-wide) + bearer | `{name?, archived?}` |
-| POST | `/api/join` `{name, team?, topic?, link?, share?, prefill?}` | → `{id, token, code}` |
+| POST | `/api/join` `{name, topic?, link?, share?, prefill?}` | → `{id, token, code}` |
 | POST | `/api/connect` `{target}` + `Authorization: Bearer <token>` | `target` is a rotating QR target `<id>.<token>` or the current 4–6 digit code; the reply includes the trade, if any |
 | POST | `/api/swap` `{badge}` + bearer | swap a hunted badge (badge mode) |
 | POST | `/api/claim` `{claim}` + bearer | claim a role badge from a staff link (`?claim=<badge>.<key>`) |
@@ -153,7 +153,8 @@ Per-event paths are relative to `/e/<event>`.
 | GET | `/events` | SSE: `snapshot`, `stats`, `config`, `join`, `connect`, `trade`, `swap`, `badges`, `rules`, `rename`, `command` |
 | GET | `/api/admin/status` · `players` · `export` + bearer `ADMIN_TOKEN` | operator data |
 | POST | `/api/admin/settings` · `rules` · `rename` · `command` · `reset` + bearer | operator actions (reset needs `{confirm:"RESET"}`) |
-| POST | `/api/admin/badges` `{enabled, packs, custom: [{label, icon, role?}], rare, sets}` + bearer | badge mode on/off and its theme (kept across resets) |
+| POST | `/api/admin/badges` `{packs, custom: [{label, icon, role?}], rare, sets}` + bearer | the event's badge theme (kept across resets) |
+| POST | `/api/admin/reload` + bearer | re-read the event log from D1 (after importing rows directly) |
 | POST | `/api/admin/assign` `{id, badge, on}` + bearer | give or take back a role badge |
 
 Stored log entry: `{room, t, type: "join"|"connect"|"trade"|"swap"|"badges"|"rules"|"rename", a, b?, attrs?}`, one row in the D1 `events` table.
@@ -166,4 +167,4 @@ The game stores the name, topic and, if the player chooses, a profile link and p
 
 ## Scale
 
-Canvas 2D has been tried with about 75 people and should handle a few hundred. Before a conference-sized event: use longer pairing codes, scale the number of bounties with the number of players, compute betweenness only when awards are shown, and test the display with 500 simulated players.
+The game server handles hundreds of players: number codes grow with the event, betweenness is cached for big rooms (and computed exactly when awards are shown), and ranks are cached. The display has been load-tested with 500 simulated players.
