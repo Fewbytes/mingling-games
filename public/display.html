@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mingle Graph</title>
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/display.css">
+</head>
+<body>
+<canvas id="graph"></canvas>
+
+<header id="title">
+  <h1>mingle<span>graph</span></h1>
+  <div id="eventname"></div>
+  <div id="roomstats"></div>
+</header>
+
+<aside id="side">
+  <section>
+    <h2>Leaderboard</h2>
+    <ol id="leaders"></ol>
+  </section>
+  <section id="bountybox">
+    <h2>★ Bounties <small>meet them for +2 each</small></h2>
+    <ul id="bounties"></ul>
+  </section>
+  <section>
+    <h2>Colours</h2>
+    <div id="teams"></div>
+  </section>
+  <section id="joinbox">
+    <div id="joinqr"></div>
+    <div><strong>Scan to play</strong><br><span id="joinurl"></span></div>
+  </section>
+</aside>
+
+<div id="ticker"></div>
+<div id="mode"></div>
+<div id="conn" class="hidden">reconnecting…</div>
+
+<div id="awards" class="hidden">
+  <h1>Awards</h1>
+  <div class="cards"></div>
+  <p class="hint">press A to close</p>
+</div>
+
+<div id="help" class="hidden">
+  <b>Keys</b> F fullscreen · R replay · +/− replay speed · L live · A awards · S sound · H help · J hide join QR
+</div>
+
+<script src="/vendor/d3-dispatch.js"></script>
+<script src="/vendor/d3-quadtree.js"></script>
+<script src="/vendor/d3-timer.js"></script>
+<script src="/vendor/d3-force.js"></script>
+<script src="/vendor/qrcode.js"></script>
+<script src="/display.js"></script>
+</body>
+</html>

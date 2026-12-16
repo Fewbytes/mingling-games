@@ -1,0 +1,27 @@
+{
+  "name": "mingle-graph",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Meetup mingling game: scan QR codes, watch a live social graph on the big screen",
+  "scripts": {
+    "dev": "wrangler dev --port 8787",
+    "deploy": "wrangler deploy",
+    "test": "node --test",
+    "build": "node scripts/build.js"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "d3-dispatch": "^3.0.2",
+    "d3-force": "^3.0.1",
+    "d3-quadtree": "^3.0.2",
+    "d3-timer": "^3.0.2",
+    "jsqr": "^1.4.0",
+    "qrcode-generator": "^2.0.4"
+  },
+  "devDependencies": {
+    "wrangler": "^4.173.1"
+  }
+}

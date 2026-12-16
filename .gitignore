@@ -1,0 +1,11 @@
+# Claude Code ctags index
+.claude/tags
+node_modules/
+data/
+.env
+dist/
+.wrangler/
+.dev.vars
+.admin-token
+.agentsh/
+.remember/
