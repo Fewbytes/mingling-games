@@ -63,12 +63,28 @@
   <section class="card qrcard">
     <div id="my-qr" class="qr"></div>
     <div class="code">or tell them your code <b id="my-code"></b></div>
+    <div class="code-ttl" title="Your QR and code change every minute"><i id="code-ttl"></i></div>
+    <div id="have" class="have hidden">
+      <div class="have-label">I have</div>
+      <div id="have-list" class="have-list"></div>
+    </div>
   </section>
 
   <div class="actions">
     <button id="btn-scan" class="big">Scan someone</button>
     <button id="btn-code" class="big ghost">Enter code</button>
   </div>
+
+  <section class="card hidden" id="hunt-card">
+    <h2>Hunting</h2>
+    <ul id="hunt-list" class="hunt"></ul>
+    <p class="hint">Find someone with it, scan their code</p>
+  </section>
+
+  <section class="card hidden" id="sets-card">
+    <h2>Sets <small id="sets-count"></small></h2>
+    <ul id="set-list" class="sets"></ul>
+  </section>
 
   <section class="card" id="bounty-card">
     <h2>★ Bounties <small>+2 each</small></h2>
@@ -113,11 +129,21 @@
   </form>
 </div>
 
+<!-- Badge trade result -->
+<div id="v-trade" class="overlay sheet trade-sheet hidden">
+  <div class="card trade-card" role="dialog" aria-live="polite">
+    <div id="trade-icon" class="trade-icon"></div>
+    <div id="trade-title" class="trade-title"></div>
+    <div id="trade-extra" class="trade-extra"></div>
+    <button type="button" id="trade-ok" class="big">Nice!</button>
+  </div>
+</div>
+
 <div id="toast" class="toast hidden"></div>
 <div id="burst" class="burst"></div>
 
 <script src="/vendor/qrcode.js"></script>
 <script src="/vendor/jsQR.js"></script>
-<script src="/phone.js"></script>
+<script type="module" src="/phone.js"></script>
 </body>
 </html>

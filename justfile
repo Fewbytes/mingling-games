@@ -13,9 +13,10 @@ install:
 dev: migrate-local
     npx wrangler dev --port 8787
 
-# Feed fake attendees into an event (create it first at /admin; default: local dev)
-sim event n="50" rate="1.5" host="http://localhost:8787":
-    node scripts/simulate.js --n {{n}} --rate {{rate}} --url {{host}}/e/{{event}}
+# Feed fake attendees into an event (create it first at /admin; default: local dev).
+# Extra flags pass through, e.g. just sim demo 30 2 http://localhost:8787 --badges emoji,databases --admin dev
+sim event n="50" rate="1.5" host="http://localhost:8787" *flags:
+    node scripts/simulate.js --n {{n}} --rate {{rate}} --url {{host}}/e/{{event}} {{flags}}
 
 # Apply D1 migrations locally
 migrate-local:

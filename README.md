@@ -13,7 +13,7 @@ Production: **https://mingling.fewbytes.com**. It runs many events side by side,
 | `/e/<event>/admin` | That event's operator page |
 | `/e/<event>/print` | That event's join-QR labels |
 
-![Big screen during a simulated meetup: 83 people, 209 connections](docs/display.png)
+![Big screen in badge mode: people meet, badges fly along new links, the most-wanted panel updates](docs/display-badges.gif)
 
 <img src="docs/phone.png" alt="Phone view: personal QR code, score, bounties and colour goal" width="300" align="right">
 
@@ -38,6 +38,7 @@ just install
 just dev            # wrangler dev on :8787 with local D1 (.dev.vars: rate limits off, ADMIN_TOKEN=dev)
 open http://localhost:8787/admin   # log in with "dev", create an event, e.g. URL id "demo"
 just sim demo 60 2  # in another shell: 60 fake people in event "demo", ~2 actions/s
+just sim demo 40 4 http://localhost:8787 --badges emoji,databases --admin dev   # same, in badge mode
 open http://localhost:8787/e/demo/display
 just test
 ```
@@ -94,14 +95,34 @@ just tail           # live logs
 
 `/e/<event>/display?replay=1&speed=60` starts in replay mode. Idle gaps are shortened to at most 20 s, and by default the whole night plays in about 90 s.
 
-## Rules (v1)
+## Rules
+
+Every event plays the classic rules. The operator can switch on **badge trading** per event in `/e/<event>/admin`; it replaces bounties.
 
 | | |
 |---|---|
 | New connection | +1 each (undirected, once per pair, no self-connect) |
-| Bounty | Up to 3 least-connected people below the average degree, longest-waiting first. Meeting one gives **+2 to both** |
 | Meet every colour | +5, once, for meeting someone from each of the 4 other colours |
-| Awards | Biggest connector (degree), best bridge (betweenness centrality), most diverse (number of colours met) |
+| Bounty (classic only) | Up to 3 least-connected people below the average degree, longest-waiting first. Meeting one gives **+2 to both** |
+| Awards | Biggest connector (degree), best bridge (betweenness centrality), most diverse (number of colours met); in badge mode also badge collector and most generous |
+
+### Badge trading
+
+Everyone is dealt 3 badges (shown big under their QR code) and hunts 2 others, always ones someone in the room holds right now.
+
+| | |
+|---|---|
+| Scan someone holding a badge you hunt | The badge moves to you: **+3** for you, **+2** for them. You get a new badge to hunt; if they're left with fewer than 3, they get a fresh one |
+| Rare badges | Both rewards ×2 |
+| Sets (3 badges each) | **+8** once, when a badge you receive completes a set. Sets count every badge you've ever held, so giving one away costs nothing |
+| Already met | You can still trade a different badge; a given badge passes between the same two people only once (no ping-pong) |
+| Stuck | Swap a hunted badge for another, once every 5 minutes |
+
+Themes are made of packs: emoji, open-source classics, programming languages, databases, cloud native, hobbies (brand icons from [Simple Icons](https://simpleicons.org), CC0; the trademarks belong to their owners). The operator can mark badges rare and add custom badges (e.g. 🎤 Speaker) and custom sets. Every random choice (deals, new targets, fresh badges) is made by the server and stored in the event, so replays and restarts rebuild exactly the same state.
+
+### Rotating codes
+
+Personal QR codes carry a token that changes every 30 s, and the 4-digit fallback code changes every 60 s (`public/rotate.js`, an HMAC of the player's secret token, computed on the phone). The server accepts the current and previous window, so a photo of someone's code shared in a chat stops working within a minute or two. Someone who opens a QR with their camera app and then has to join first gets a 5-minute grace.
 
 ## API
 
@@ -113,15 +134,17 @@ Per-event paths are relative to `/e/<event>`.
 | GET · POST | `/api/admin/rooms` (site-wide) + bearer `ADMIN_TOKEN` | list all events with counts · create `{name, slug?}` |
 | PATCH | `/api/admin/rooms/<event>` (site-wide) + bearer | `{name?, archived?}` |
 | POST | `/api/join` `{name, team?, topic?, link?, share?, prefill?}` | → `{id, token, code}` |
-| POST | `/api/connect` `{target}` + `Authorization: Bearer <token>` | `target` is a player id or 4-digit code |
+| POST | `/api/connect` `{target}` + `Authorization: Bearer <token>` | `target` is a rotating QR target `<id>.<token>` or the current 4-digit code; the reply includes the trade, if any |
+| POST | `/api/swap` `{badge}` + bearer | swap a hunted badge (badge mode) |
 | GET | `/api/me` + bearer | own stats, goals, people met |
 | GET | `/api/config` | base URL, whether the join QR shows, enabled login providers |
 | GET | `/api/state` · `/api/log` | snapshot + stats · public event log (for replay; no tokens) |
-| GET | `/events` | SSE: `snapshot`, `stats`, `join`, `connect` |
+| GET | `/events` | SSE: `snapshot`, `stats`, `config`, `join`, `connect`, `trade`, `swap`, `badges`, `rules`, `rename`, `command` |
 | GET | `/api/admin/status` · `players` · `export` + bearer `ADMIN_TOKEN` | operator data |
 | POST | `/api/admin/settings` · `rules` · `rename` · `command` · `reset` + bearer | operator actions (reset needs `{confirm:"RESET"}`) |
+| POST | `/api/admin/badges` `{enabled, packs, custom, rare, sets}` + bearer | badge mode on/off and its theme (kept across resets) |
 
-Stored log entry: `{room, t, type: "join"|"connect"|"rules"|"rename", a, b?, attrs?}`, one row in the D1 `events` table.
+Stored log entry: `{room, t, type: "join"|"connect"|"trade"|"swap"|"badges"|"rules"|"rename", a, b?, attrs?}`, one row in the D1 `events` table.
 
 Each action is applied in memory in the same step that validates it, so two simultaneous requests can't both pass the duplicate check. It is then written to D1 through a serialized queue. If a write fails, the room reloads from D1 and the request gets a 503.
 

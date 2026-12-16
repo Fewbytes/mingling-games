@@ -55,6 +55,8 @@ button:disabled { opacity: .5; }
 .qr svg { width: 100%; height: 100%; display: block; }
 .code { color: var(--dim); }
 .code b { color: var(--ink); font-size: 22px; letter-spacing: .2em; margin-left: 4px; font-variant-numeric: tabular-nums; }
+.code-ttl { width: 120px; height: 3px; border-radius: 2px; background: rgba(255,255,255,.12); overflow: hidden; }
+.code-ttl i { display: block; height: 100%; background: var(--me); transform-origin: left; transition: transform 1s linear; }
 .actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 
 .people { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
@@ -101,3 +103,46 @@ label.check input { width: 20px; height: 20px; accent-color: var(--gold); paddin
 .people a { color: var(--ink); text-decoration-color: var(--dim); }
 .event-name { font-size: 18px; font-weight: 700; color: var(--gold); margin-top: -10px; }
 .event-name:empty { display: none; }
+
+/* ---------- badge mode ---------- */
+.bdg { display: inline-grid; place-items: center; width: 64px; height: 64px; border-radius: 18px; background: rgba(255,255,255,.06); border: 2px solid var(--line); font-size: 40px; line-height: 1; flex: none; position: relative; }
+.bdg img { width: 62%; height: 62%; object-fit: contain; display: block; }
+.bdg.rare { border-color: var(--gold); box-shadow: 0 0 0 2px rgba(255,209,102,.25), 0 0 16px -2px var(--gold); background: rgba(255,209,102,.1); }
+.bdg.sm { width: 38px; height: 38px; border-radius: 11px; font-size: 22px; border-width: 1.5px; }
+.have { width: 100%; border-top: 1px solid var(--line); padding-top: 12px; margin-top: 2px; }
+.have-label { font-size: 13px; text-transform: uppercase; letter-spacing: .1em; color: var(--dim); text-align: center; margin-bottom: 8px; }
+.have-list { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; }
+.have-list figure { margin: 0; display: flex; flex-direction: column; align-items: center; gap: 4px; width: 68px; }
+.have-list .bdg { width: 68px; height: 68px; font-size: 44px; }
+.have-list figcaption { font-size: 13px; font-weight: 700; text-align: center; line-height: 1.15; overflow-wrap: anywhere; }
+.have-list figure.new .bdg { animation: pop .8s ease-out; }
+.have-list:empty::after { content: 'Nothing right now'; color: var(--dim); font-size: 14px; }
+@keyframes pop { 0% { transform: scale(.3); } 60% { transform: scale(1.15); } }
+
+.hunt { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 12px; }
+.hunt li { display: flex; align-items: center; gap: 12px; }
+.hunt .what { flex: 1; min-width: 0; }
+.hunt .what b { display: block; font-size: 18px; }
+.hunt .what span { color: var(--dim); font-size: 14px; }
+.hunt .what span.none { color: #ff8b98; }
+.hunt .rare-tag { color: var(--gold); font-size: 12px; font-weight: 700; margin-left: 6px; }
+.hunt button { padding: 8px 12px; font-size: 14px; background: transparent; color: var(--ink); border: 1px solid var(--line); min-width: 74px; font-variant-numeric: tabular-nums; }
+.hunt:empty::after { content: 'Nothing to hunt right now'; color: var(--dim); }
+.hint { color: var(--dim); font-size: 14px; margin: 12px 0 0; text-align: center; }
+
+.sets { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 12px; }
+.sets li { display: flex; flex-direction: column; gap: 6px; }
+.sets .set-head { display: flex; justify-content: space-between; font-weight: 700; font-size: 15px; }
+.sets .set-head small { font-variant-numeric: tabular-nums; }
+.sets li.done .set-head small { color: var(--gold); font-weight: 700; }
+.sets .set-row { display: flex; flex-wrap: wrap; gap: 6px; }
+.sets .bdg.missing { filter: grayscale(1); opacity: .35; }
+
+.trade-sheet { align-items: center; z-index: 25; }
+.trade-card { text-align: center; display: flex; flex-direction: column; align-items: center; gap: 12px; border-color: var(--gold); box-shadow: 0 0 60px -10px var(--gold); animation: rise .3s ease-out; }
+@keyframes rise { from { transform: translateY(30px); opacity: 0; } }
+.trade-card .bdg { width: 120px; height: 120px; font-size: 80px; border-radius: 30px; animation: pop .8s ease-out; }
+.trade-title { font-size: 22px; font-weight: 800; }
+.trade-extra { color: var(--gold); font-weight: 700; }
+.trade-extra:empty { display: none; }
+.trade-card button { width: 100%; }

@@ -19,6 +19,15 @@
   let awards = null;
   const effects = []; // {kind, t0, ...}
 
+  // Badge mode: `catalog` is null when off. `badgeInfo` keeps every badge ever
+  // seen so trades of badges from an earlier theme still render.
+  let catalog = null;
+  const badgeInfo = new Map(); // id -> {id, label, icon, rare}
+  const setInfo = new Map(); // id -> {id, label, badges}
+  let mostWanted = []; // [{id, wants, holders}]
+  let tradeCount = 0;
+  let setBonus = 8;
+
   const now = () => performance.now();
   const keyOf = (a, b) => (a < b ? `${a}|${b}` : `${b}|${a}`);
   const radius = (n) => 5 + 2.4 * Math.sqrt(n.degree);
@@ -56,6 +65,9 @@
     linkSet.clear();
     bounties = [];
     effects.length = 0;
+    applyCatalog(null);
+    mostWanted = [];
+    tradeCount = 0;
     $('#ticker').replaceChildren();
     syncSim(1);
   }
@@ -112,14 +124,71 @@
     addEdge(ev.a, ev.b, animate);
     bounties = ev.bounties ?? bounties;
     syncSim(animate ? 0.25 : 0.05);
+    if (ev.trade) tradeCount++;
     if (animate) {
       let tags = '';
       if (ev.bounty) tags += '<span class="tag">BOUNTY +2</span>';
       for (const id of ev.rainbow ?? []) tags += `<span class="tag">${esc(nodes.get(id).name)} MET EVERY COLOUR</span>`;
-      tick(`${nameHtml(na)} <span style="opacity:.6">⟷</span> ${nameHtml(nb)}${tags}`);
+      if (!ev.trade || tags) tick(`${nameHtml(na)} <span style="opacity:.6">⟷</span> ${nameHtml(nb)}${tags}`);
       if (ev.bounty) effects.push({ kind: 'ring', id: ev.b, t0: now(), dur: 1600, color: '#ffd166' });
-      sound.connect(na.team, nb.team, ev.bounty);
+      if (ev.trade) showTrade(ev.trade, 450, true);
+      else sound.connect(na.team, nb.team, ev.bounty);
     }
+  }
+
+  // Repeat meeting that moved a badge: scores change, no new edge.
+  function onTrade(ev, animate) {
+    const na = nodes.get(ev.a), nb = nodes.get(ev.b);
+    if (!na || !nb || !ev.trade) return;
+    if (ev.score) { na.score = ev.score[ev.a] ?? na.score; nb.score = ev.score[ev.b] ?? nb.score; }
+    tradeCount++;
+    if (animate) {
+      na.active = nb.active = now();
+      showTrade(ev.trade, 0, false);
+    }
+  }
+
+  // Badge flies from giver to scanner, then pops; gift sparkle and set bursts.
+  function showTrade(tr, delay, isNew) {
+    const from = nodes.get(tr.from), to = nodes.get(tr.to);
+    if (!from || !to) return;
+    const t0 = now() + delay;
+    from.active = to.active = t0;
+    badgeSprite(tr.badge); // start loading the image now so it's ready in flight
+    effects.push({ kind: 'fly', a: tr.from, b: tr.to, badge: tr.badge, rare: !!tr.rare, t0, dur: FLY + 700 });
+    if (tr.gift) {
+      badgeSprite(tr.gift);
+      effects.push({ kind: 'gift', id: tr.from, badge: tr.gift, t0: t0 + 350, dur: 1800 });
+    }
+    for (let i = 0; i < (tr.sets ?? []).length; i++) {
+      effects.push({ kind: 'burst', id: tr.to, t0: t0 + FLY + i * 500, dur: 1700 });
+    }
+    const b = badgeInfo.get(tr.badge);
+    let tags = '';
+    if (tr.rare) tags += '<span class="tag rare">★ RARE</span>';
+    if (isNew) tags += '<span class="new">⟷ new</span>';
+    tick(`${nameHtml(to)} got ${badgeHtml(tr.badge)} <span class="blabel">${esc(b?.label ?? tr.badge)}</span> from ${nameHtml(from)}${tags}`);
+    for (const sid of tr.sets ?? []) {
+      const set = setInfo.get(sid);
+      const icons = (set?.badges ?? []).slice(0, 6).map((id) => badgeHtml(id)).join('');
+      setTimeout(() => tick(`${nameHtml(to)} completed set <b class="setname">${esc(set?.label ?? sid)}</b> ${icons}<span class="tag">SET +${setBonus}</span>`), delay + FLY);
+    }
+    setTimeout(() => sound.trade(from.team, to.team, tr.rare, (tr.sets ?? []).length > 0), delay);
+  }
+
+  function applyCatalog(cat) {
+    catalog = cat?.badges?.length ? cat : null;
+    for (const b of catalog?.badges ?? []) { badgeInfo.set(b.id, b); spriteCache.delete(b.id); }
+    for (const set of catalog?.sets ?? []) setInfo.set(set.id, set);
+    document.body.classList.toggle('badgemode', !!catalog);
+    if (!catalog) mostWanted = [];
+    lastPanelHash = '';
+  }
+
+  function onBadges(ev, animate) {
+    const was = !!catalog;
+    applyCatalog(ev.catalog);
+    if (animate && was !== !!catalog) tick(catalog ? '<b class="setname">Badge hunt is on!</b> Scan people who hold the badges you want' : 'Badge hunt is over');
   }
 
   function onRename(ev) {
@@ -132,6 +201,19 @@
     if (ev.type === 'join') onJoin(ev, animate);
     else if (ev.type === 'connect') onConnect(ev, animate);
     else if (ev.type === 'rename') onRename(ev);
+    else if (ev.type === 'trade') onTrade(ev, animate);
+    else if (ev.type === 'badges') onBadges(ev, animate);
+    else if (ev.type === 'rules') onRules(ev);
+  }
+
+  function onRules(ev) {
+    if (Number.isFinite(ev.rules?.setBonus)) setBonus = ev.rules.setBonus;
+  }
+
+  function onStats(st) {
+    awards = st.awards;
+    if (Array.isArray(st.mostWanted)) mostWanted = st.mostWanted;
+    if (Number.isFinite(st.trades)) tradeCount = st.trades;
   }
 
   // Operator settings pushed live from /admin.
@@ -150,6 +232,7 @@
   }
 
   function applySnapshot(snap) {
+    if (Number.isFinite(snap.setBonus)) setBonus = snap.setBonus;
     teams = new Map(snap.teams.map((t) => [t.id, t]));
     const ids = new Set(snap.players.map((p) => p.id));
     // Server state was wiped or swapped: start over rather than merge.
@@ -160,12 +243,22 @@
     }
     for (const e of snap.edges) addEdge(e.a, e.b, false);
     bounties = snap.bounties ?? [];
+    applyCatalog(snap.badges ?? null);
     syncSim(0.6);
   }
 
   // ---------- side panels ----------
   const esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
   const nameHtml = (n) => `<b style="color:${colorOf(n)}">${esc(n.name)}</b>`;
+
+  // Same rule as src/badges.js iconUrl: 'si:<slug>' is an SVG, anything else an emoji.
+  const iconUrl = (icon) => (typeof icon === 'string' && icon.startsWith('si:') ? `/badges/${icon.slice(3)}.svg` : null);
+  function badgeHtml(id, cls = 'bicon') {
+    const b = badgeInfo.get(id);
+    const url = iconUrl(b?.icon);
+    if (url) return `<img class="${cls}" src="${esc(url)}" alt="">`;
+    return `<span class="${cls}">${esc(b?.icon || '⭐')}</span>`;
+  }
 
   function tick(html) {
     const el = document.createElement('div');
@@ -198,23 +291,32 @@
     const largest = comps[0] ?? 0;
     const pct = ns.length ? Math.round((100 * largest) / ns.length) : 0;
     const top = ns.slice().sort((x, y) => y.score - x.score || y.degree - x.degree).slice(0, 10);
-    const hash = JSON.stringify([ns.length, links.length, top.map((n) => [n.id, n.score]), bounties]);
+    const hash = JSON.stringify([ns.length, links.length, top.map((n) => [n.id, n.score]), bounties, !!catalog, mostWanted, tradeCount]);
     if (hash === lastPanelHash) return;
     lastPanelHash = hash;
 
     $('#roomstats').innerHTML =
       `<b>${ns.length}</b> people · <b>${links.length}</b> connections · ` +
       `biggest crowd <span class="bar"><i style="width:${pct}%"></i></span><b>${pct}%</b>` +
-      (comps.length > 1 ? ` · ${comps.length} islands` : ns.length > 1 ? ' · <b style="color:var(--gold)">everyone is connected!</b>' : '');
+      (comps.length > 1 ? ` · ${comps.length} islands` : ns.length > 1 ? ' · <b style="color:var(--gold)">everyone is connected!</b>' : '') +
+      (catalog ? ` · <b>${tradeCount}</b> badges traded` : '');
 
     $('#leaders').innerHTML = top
       .map((n) => `<li><span class="dot" style="color:${colorOf(n)}"></span><span class="name">${esc(n.name)}</span><span class="pts">${n.score}</span></li>`)
       .join('');
 
-    $('#bounties').innerHTML = bounties
+    $('#bounties').innerHTML = catalog ? '' : bounties
       .map((id) => nodes.get(id)).filter(Boolean)
       .map((n) => `<li><span class="dot" style="color:${colorOf(n)}"></span>${esc(n.name)}<span class="topic">${esc(n.topic)}</span></li>`)
       .join('');
+
+    $('#wanted').innerHTML = !catalog ? '' : mostWanted.length
+      ? mostWanted.map((w) => {
+        const b = badgeInfo.get(w.id);
+        return `<li class="${b?.rare ? 'rare' : ''}">${badgeHtml(w.id, 'big')}<div><div class="wl">${esc(b?.label ?? w.id)}${b?.rare ? ' <span class="star">★</span>' : ''}</div>` +
+          `<div class="wn">${w.wants} hunting · ${w.holders} ${w.holders === 1 ? 'holder' : 'holders'}</div></div></li>`;
+      }).join('')
+      : '<li class="empty">Nobody is hunting yet</li>';
 
     const byTeam = new Map([...teams.keys()].map((t) => [t, { n: 0, score: 0 }]));
     for (const n of ns) { const t = byTeam.get(n.team); if (t) { t.n++; t.score += n.score; } }
@@ -252,7 +354,9 @@
     el.querySelector('.cards').innerHTML = awards
       ? card('Biggest connector', awards.connector, (v) => `${v} people met`) +
         card('Best bridge', awards.bridge, (v) => `betweenness ${v}`) +
-        card('Most diverse', awards.diverse, (v) => `${Math.floor(v)} colours met`)
+        card('Most diverse', awards.diverse, (v) => `${Math.floor(v)} colours met`) +
+        card('Badge collector', awards.collector, (v) => `${Math.floor(v)} collector points`) +
+        card('Most generous', awards.generous, (v) => `${v} ${v === 1 ? 'badge' : 'badges'} given`)
       : '<p>No data yet</p>';
     el.classList.remove('hidden');
   }
@@ -267,11 +371,14 @@
     es?.close();
     es = new EventSource(`${BASE}/events`);
     es.addEventListener('snapshot', (m) => applySnapshot(JSON.parse(m.data)));
-    es.addEventListener('stats', (m) => { awards = JSON.parse(m.data).awards; });
+    es.addEventListener('stats', (m) => onStats(JSON.parse(m.data)));
     es.addEventListener('command', (m) => onCommand(JSON.parse(m.data)));
     es.addEventListener('join', (m) => onJoin(JSON.parse(m.data), true));
     es.addEventListener('connect', (m) => onConnect(JSON.parse(m.data), true));
     es.addEventListener('rename', (m) => onRename(JSON.parse(m.data)));
+    es.addEventListener('trade', (m) => onTrade(JSON.parse(m.data), true));
+    es.addEventListener('badges', (m) => onBadges(JSON.parse(m.data), true));
+    es.addEventListener('rules', (m) => onRules(JSON.parse(m.data)));
     es.addEventListener('config', (m) => applyConfig(JSON.parse(m.data)));
     es.onopen = () => $('#conn').classList.add('hidden');
     es.onerror = () => $('#conn').classList.remove('hidden'); // EventSource retries by itself
@@ -305,7 +412,8 @@
     });
     const total = vt || 1;
     replay = { sched, i: 0, clock: -1500, speed: speed ?? Math.max(1, total / 90000), total, done: false };
-    try { awards = (await (await fetch(`${BASE}/api/state`)).json()).stats.awards; } catch { /* awards stay as they were */ }
+    // Wants aren't in the public log, so "most wanted" during a replay is the final tally.
+    try { const st = (await (await fetch(`${BASE}/api/state`)).json()).stats; awards = st.awards; mostWanted = st.mostWanted ?? []; } catch { /* awards stay as they were */ }
     setMode();
   }
   function stopReplay() { replay = null; }
@@ -361,6 +469,14 @@
         note(freq(ta), t); note(freq(tb, 1), t + 0.09);
         if (bounty) note(freq(tb, 2), t + 0.18, 0.6, 0.06);
       },
+      trade(ta, tb, rare, set) {
+        if (!this.on) return;
+        const t = ac.currentTime;
+        note(freq(ta, 1), t, 0.25, 0.05, 'triangle');
+        note(freq(tb, 1) * 1.5, t + FLY / 1000, 0.4, 0.07);
+        if (rare) note(freq(tb, 2), t + FLY / 1000 + 0.1, 0.6, 0.05);
+        if (set) for (let i = 0; i < 3; i++) note(freq(tb, 1) * 2 ** (i * 4 / 12), t + FLY / 1000 + 0.25 + i * 0.09, 0.5, 0.05);
+      },
     };
   })();
 
@@ -393,6 +509,80 @@
     return c;
   }
 
+  // Badge sprites: a dark disc with the icon (gold rim when rare), rendered
+  // once per badge. Brand icons are SVG images; until one has loaded the
+  // sprite isn't cached and callers draw just the glow.
+  const FLY = 1200; // ms a traded badge takes to fly from giver to scanner
+  const SPRITE = 96;
+  const EMOJI_FONT = '"Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif';
+  const spriteCache = new Map(); // badge id -> canvas
+  const imgCache = new Map(); // url -> Image (with .ok / .bad set by its handlers)
+  function badgeSprite(id) {
+    let c = spriteCache.get(id);
+    if (c) return c;
+    const b = badgeInfo.get(id) ?? { icon: '⭐', rare: false };
+    const url = iconUrl(b.icon);
+    let img = null;
+    if (url) {
+      img = imgCache.get(url);
+      if (!img) {
+        img = new Image();
+        img.onload = () => { img.ok = true; };
+        img.onerror = () => { img.bad = true; };
+        img.src = url;
+        imgCache.set(url, img);
+      }
+      if (!img.ok && !img.bad) return null;
+    }
+    c = document.createElement('canvas');
+    c.width = c.height = SPRITE;
+    const g = c.getContext('2d');
+    const m = SPRITE / 2;
+    const grad = g.createRadialGradient(m, m * 0.7, 4, m, m, m);
+    grad.addColorStop(0, '#2b3160');
+    grad.addColorStop(1, '#0b0d20');
+    g.fillStyle = grad;
+    g.beginPath();
+    g.arc(m, m, m - 4, 0, Math.PI * 2);
+    g.fill();
+    g.lineWidth = b.rare ? 6 : 3;
+    g.strokeStyle = b.rare ? '#ffd166' : 'rgba(190,200,255,0.6)';
+    g.stroke();
+    if (img?.ok) {
+      g.drawImage(img, m - 27, m - 27, 54, 54);
+    } else {
+      g.font = `54px ${EMOJI_FONT}`;
+      g.textAlign = 'center';
+      g.textBaseline = 'middle';
+      g.fillStyle = '#fff';
+      g.fillText(img ? '⭐' : b.icon || '⭐', m, m + 4);
+    }
+    spriteCache.set(id, c);
+    return c;
+  }
+  const easeInOut = (q) => (q < 0.5 ? 4 * q * q * q : 1 - (-2 * q + 2) ** 3 / 2);
+  const easeOut = (q) => 1 - (1 - q) ** 3;
+  // Draws a badge centred at (x, y), `size` world units across; rare badges get an orbiting glint.
+  function drawBadge(id, x, y, size, alpha, t) {
+    const sp = badgeSprite(id);
+    const rare = badgeInfo.get(id)?.rare;
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.globalAlpha = alpha * (rare ? 0.9 : 0.6);
+    const gs = size * (rare ? 2.6 + 0.3 * Math.sin(t / 120) : 2.2);
+    ctx.drawImage(glow(rare ? '#ffd166' : '#8f9cff'), x - gs / 2, y - gs / 2, gs, gs);
+    if (sp) {
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.globalAlpha = alpha;
+      ctx.drawImage(sp, x - size / 2, y - size / 2, size, size);
+      ctx.globalCompositeOperation = 'lighter';
+    }
+    if (rare) {
+      const ang = t / 260, r = size * 0.47, ss = size * 0.7;
+      ctx.globalAlpha = alpha;
+      ctx.drawImage(glow('#ffffff'), x + Math.cos(ang) * r - ss / 2, y + Math.sin(ang) * r - ss / 2, ss, ss);
+    }
+  }
+
   const cam = { x: 0, y: 0, k: 1 };
   function updateCamera(t) {
     const ns = [...nodes.values()];
@@ -412,6 +602,7 @@
     cam.k += (tk - cam.k) * 0.02;
   }
 
+  const NO_BOUNTIES = new Set();
   let lastT = now();
   function frame(t) {
     const dt = Math.min(100, t - lastT);
@@ -454,7 +645,7 @@
     ctx.globalAlpha = 1;
 
     // Nodes: glow (additive), then solid core.
-    const bset = new Set(bounties);
+    const bset = catalog ? NO_BOUNTIES : new Set(bounties);
     for (const n of nodes.values()) {
       const age = t - n.born;
       const pop = age < 900 ? 1 + 1.2 * Math.sin((age / 900) * Math.PI) : 1;
@@ -500,6 +691,7 @@
       const e = effects[i];
       const p = (t - e.t0) / e.dur;
       if (p >= 1) { effects.splice(i, 1); continue; }
+      if (p < 0) continue; // scheduled to start later
       if (e.kind === 'ring') {
         const n = nodes.get(e.id);
         if (!n) continue;
@@ -525,6 +717,85 @@
           ctx.globalAlpha = (1 - mp) * 0.8;
           ctx.drawImage(glow('#ffd166'), (a.x + b.x) / 2 - gs / 2, (a.y + b.y) / 2 - gs / 2, gs, gs);
         }
+      } else if (e.kind === 'fly') {
+        const a = nodes.get(e.a), b = nodes.get(e.b);
+        if (!a || !b) continue;
+        const el = t - e.t0;
+        const size = 46 / cam.k; // constant size on screen
+        const dx = b.x - a.x, dy = b.y - a.y, len = Math.hypot(dx, dy) || 1;
+        const bend = Math.min(len * 0.2, 50 / cam.k); // fly on a gentle arc, not along the edge
+        const nx = (-dy / len) * bend, ny = (dx / len) * bend;
+        if (el < FLY) {
+          const q = el / FLY;
+          const tc = e.rare ? '#ffd166' : '#9fb0ff';
+          for (let k = 6; k >= 1; k--) { // trail
+            const qq = easeInOut(Math.max(0, q - k * 0.03));
+            const s = Math.sin(Math.PI * qq);
+            const gs = size * (1.3 - k * 0.12);
+            ctx.globalAlpha = 0.55 * (1 - k / 7) * Math.min(1, q * 6);
+            ctx.drawImage(glow(tc), a.x + dx * qq + nx * s - gs / 2, a.y + dy * qq + ny * s - gs / 2, gs, gs);
+          }
+          const qe = easeInOut(q), s = Math.sin(Math.PI * qe);
+          drawBadge(e.badge, a.x + dx * qe + nx * s, a.y + dy * qe + ny * s, size * (1 + 0.3 * s), Math.min(1, q * 5), t);
+        } else {
+          const pp = (el - FLY) / (e.dur - FLY);
+          const sc = pp < 0.25 ? 1 + 0.7 * easeOut(pp / 0.25) : 1.7 - 0.5 * ((pp - 0.25) / 0.75);
+          const fade = pp < 0.55 ? 1 : 1 - (pp - 0.55) / 0.45;
+          ctx.globalAlpha = (1 - pp) * 0.9;
+          const fs = size * (1.5 + 4 * pp);
+          ctx.drawImage(glow(e.rare ? '#ffd166' : '#ffffff'), b.x - fs / 2, b.y - fs / 2, fs, fs);
+          ctx.strokeStyle = e.rare ? '#ffd166' : '#cfd6ff';
+          ctx.globalAlpha = 1 - pp;
+          ctx.lineWidth = (3 * (1 - pp) + 0.5) / cam.k;
+          ctx.beginPath();
+          ctx.arc(b.x, b.y, radius(b) + size * (0.4 + 1.6 * easeOut(pp)), 0, Math.PI * 2);
+          ctx.stroke();
+          drawBadge(e.badge, b.x, b.y, size * sc, fade, t);
+        }
+      } else if (e.kind === 'gift') {
+        // The giver's fresh badge rises out of their node with a few sparkles.
+        const n = nodes.get(e.id);
+        if (!n) continue;
+        const size = 30 / cam.k;
+        const x = n.x, y = n.y - radius(n) - size * (0.4 + 1.4 * easeOut(Math.min(1, p * 1.6)));
+        const alpha = p < 0.15 ? p / 0.15 : p > 0.7 ? (1 - p) / 0.3 : 1;
+        for (let k = 0; k < 5; k++) {
+          const ang = (k / 5) * Math.PI * 2 + t / 400;
+          const r = size * (0.5 + 0.9 * p);
+          const ss = (10 / cam.k) * (1 - p * 0.6);
+          ctx.globalAlpha = alpha * (0.6 + 0.4 * Math.sin(t / 90 + k * 2));
+          ctx.drawImage(glow('#ffffff'), x + Math.cos(ang) * r - ss / 2, y + Math.sin(ang) * r - ss / 2, ss, ss);
+        }
+        drawBadge(e.badge, x, y, size, alpha, t);
+        ctx.globalAlpha = alpha;
+        ctx.fillStyle = '#ffd166';
+        ctx.font = `800 ${16 / cam.k}px ui-rounded, system-ui, sans-serif`;
+        ctx.textAlign = 'right';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('+', x - size * 0.6, y);
+      } else if (e.kind === 'burst') {
+        // Set complete: confetti of glows and a big gold ring.
+        const n = nodes.get(e.id);
+        if (!n) continue;
+        const q = easeOut(p), k2 = Math.sqrt(cam.k);
+        if (p < 0.35) {
+          const fs = (60 + 260 * (p / 0.35)) / k2;
+          ctx.globalAlpha = 1 - p / 0.35;
+          ctx.drawImage(glow('#ffd166'), n.x - fs / 2, n.y - fs / 2, fs, fs);
+        }
+        for (let k = 0; k < 14; k++) {
+          const ang = (k / 14) * Math.PI * 2 + k * 0.37;
+          const r = radius(n) + ((70 + (k % 3) * 30) / k2) * q;
+          const ss = ((k % 2 ? 22 : 14) * (1 - p) + 4) / k2;
+          ctx.globalAlpha = 1 - p;
+          ctx.drawImage(glow(k % 3 ? '#ffd166' : '#ffffff'), n.x + Math.cos(ang) * r - ss / 2, n.y + Math.sin(ang) * r - ss / 2, ss, ss);
+        }
+        ctx.strokeStyle = '#ffd166';
+        ctx.globalAlpha = 1 - p;
+        ctx.lineWidth = (5 * (1 - p) + 0.5) / cam.k;
+        ctx.beginPath();
+        ctx.arc(n.x, n.y, radius(n) + (150 / k2) * q, 0, Math.PI * 2);
+        ctx.stroke();
       }
     }
     ctx.globalAlpha = 1;
@@ -593,7 +864,7 @@
     flashTimer = setTimeout(() => !replay && setMode(''), 1200);
   }
 
-  window.mingle = { nodes, get links() { return links; }, get bounties() { return bounties; }, sim, get es() { return es; }, onJoin, onConnect };
+  window.mingle = { nodes, get links() { return links; }, get bounties() { return bounties; }, get catalog() { return catalog; }, sim, get es() { return es; }, onJoin, onConnect, onTrade, onBadges, onEvent };
 
   // ---------- go ----------
   renderJoinQr();

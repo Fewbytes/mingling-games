@@ -1,5 +1,7 @@
 /* global qrcode, jsQR */
 // Phone client: join, show my QR, scan others, track my goals.
+import { QR_PERIOD_MS, CODE_PERIOD_MS, windowOf, qrToken, rotatingCode } from '/rotate.js';
+
 (() => {
   'use strict';
 
@@ -23,6 +25,8 @@
   let pendingTarget = sessionStorage.getItem(PENDING); // survives the OAuth round trip
   let prefillId = null;
   let config = { baseUrl: location.origin, providers: [] };
+  let skew = 0; // server clock minus ours, so QR/code windows match the server's
+  const now = () => Date.now() + skew;
 
   function load() { try { return JSON.parse(localStorage.getItem(STORE)); } catch { return null; } }
   function save(v) { me = v; v ? localStorage.setItem(STORE, JSON.stringify(v)) : localStorage.removeItem(STORE); }
@@ -83,28 +87,51 @@
     }
   }
 
+  const targetId = (t) => String(t).split('.')[0];
+
   async function showPending() {
     if (!pendingTarget) return;
     const el = $('#pending');
     el.textContent = 'Join first, then you are connected straight away.';
     el.classList.remove('hidden');
     try {
-      const p = await (await fetch(`${BASE}/api/player?id=${encodeURIComponent(pendingTarget)}`)).json();
+      const p = await (await fetch(`${BASE}/api/player?id=${encodeURIComponent(targetId(pendingTarget))}`)).json();
       if (p.name) el.textContent = `Join to connect with ${p.name}. Already playing in another app or browser? Open it and tap “Scan someone”.`;
     } catch { /* keep generic text */ }
   }
 
   function showHome() {
     show('v-home');
-    const url = `${config.baseUrl}${BASE}/c/${me.id}`;
-    const qr = qrcode(0, 'M');
-    qr.addData(url);
-    qr.make();
-    $('#my-qr').innerHTML = qr.createSvgTag({ cellSize: 6, margin: 0, scalable: true });
-    $('#my-code').textContent = me.code;
+    shown = { qr: null, code: null };
+    tickCodes();
     refresh();
     keepAwake();
   }
+
+  // My QR and code rotate (see /rotate.js): recompute on each window boundary.
+  let shown = { qr: null, code: null };
+  async function tickCodes() {
+    if (!me || $('#v-home').classList.contains('hidden')) return;
+    const t = now(), who = me;
+    const qw = windowOf(t, QR_PERIOD_MS), cw = windowOf(t, CODE_PERIOD_MS);
+    if (shown.qr !== qw) {
+      shown.qr = qw;
+      const url = `${config.baseUrl}${BASE}/c/${who.id}.${await qrToken(who.token, who.id, qw)}`;
+      if (me !== who) return;
+      const qr = qrcode(0, 'M');
+      qr.addData(url);
+      qr.make();
+      $('#my-qr').innerHTML = qr.createSvgTag({ cellSize: 6, margin: 0, scalable: true });
+    }
+    if (shown.code !== cw) {
+      shown.code = cw;
+      const code = await rotatingCode(who.token, who.id, cw);
+      if (me === who) $('#my-code').textContent = code;
+    }
+    const left = 1 - (t % CODE_PERIOD_MS) / CODE_PERIOD_MS;
+    $('#code-ttl').style.transform = `scaleX(${left.toFixed(3)})`;
+  }
+  setInterval(() => { tickCodes(); tickSwap(); }, 1000);
 
   function render(s) {
     const prev = state;
@@ -115,6 +142,7 @@
     const sc = $('#me-score');
     sc.textContent = s.score;
     if (prev && prev.score !== s.score) { sc.classList.remove('bump'); void sc.offsetWidth; sc.classList.add('bump'); }
+    renderBadges(s, prev);
     $('#bounty-list').replaceChildren(...s.bounties.map(person));
     $('#you-bounty').classList.toggle('hidden', !s.isBounty);
     $('#met-count').textContent = s.met.length ? `${s.met.length}` : '';
@@ -128,6 +156,157 @@
       return el;
     }));
   }
+
+  // ---------- badges (only when the event runs badge mode: /api/me has holds) ----------
+  function badgeEl(b, cls = '') {
+    const el = document.createElement('span');
+    el.className = `bdg${cls ? ` ${cls}` : ''}${b.rare ? ' rare' : ''}`;
+    el.title = b.label + (b.rare ? ' (rare)' : '');
+    const icon = String(b.icon || '');
+    if (icon.startsWith('si:')) {
+      const img = document.createElement('img');
+      img.src = `/badges/${encodeURIComponent(icon.slice(3))}.svg`;
+      img.alt = b.label;
+      el.append(img);
+    } else {
+      el.textContent = icon || '?';
+    }
+    return el;
+  }
+  // Emoji icons read fine inline in text; image icons don't.
+  const badgeText = (b) => (b.icon && !String(b.icon).startsWith('si:') ? `${b.icon} ${b.label}` : b.label);
+
+  let badgeKey = '';
+  function renderBadges(s, prev) {
+    const on = Array.isArray(s.holds);
+    $('#have').classList.toggle('hidden', !on);
+    $('#hunt-card').classList.toggle('hidden', !on);
+    $('#sets-card').classList.toggle('hidden', !on || !s.sets?.length);
+    $('#bounty-card').classList.toggle('hidden', on);
+    if (!on) { badgeKey = ''; return; }
+    if (prev?.holds && s.given > (prev.given ?? 0)) noticeGiven(prev, s);
+    // Rebuild only when something changed, so "new badge" pops play once.
+    const key = JSON.stringify([s.holds, s.wants, s.sets]);
+    if (key === badgeKey) return tickSwap();
+    badgeKey = key;
+
+    const had = new Set(prev?.holds?.map((b) => b.id) ?? []);
+    $('#have-list').replaceChildren(...s.holds.map((b) => {
+      const f = document.createElement('figure');
+      if (prev?.holds && !had.has(b.id)) f.className = 'new';
+      const cap = document.createElement('figcaption');
+      cap.textContent = b.label;
+      f.append(badgeEl(b), cap);
+      return f;
+    }));
+
+    $('#hunt-list').replaceChildren(...s.wants.map((b) => {
+      const li = document.createElement('li');
+      const what = document.createElement('div');
+      what.className = 'what';
+      const name = document.createElement('b');
+      name.textContent = b.label;
+      if (b.rare) {
+        const tag = document.createElement('span');
+        tag.className = 'rare-tag';
+        tag.textContent = 'RARE ×2';
+        name.append(tag);
+      }
+      const who = document.createElement('span');
+      who.textContent = b.holders ? `${b.holders} ${b.holders === 1 ? 'person has' : 'people have'} it` : 'Nobody has it right now';
+      if (!b.holders) who.className = 'none';
+      what.append(name, who);
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.dataset.badge = b.id;
+      btn.title = 'Hunt a different badge instead';
+      btn.addEventListener('click', () => swap(b));
+      li.append(badgeEl(b), what, btn);
+      return li;
+    }));
+
+    const sets = s.sets ?? [];
+    $('#sets-count').textContent = sets.length ? `${sets.filter((x) => x.done).length}/${sets.length} done` : '';
+    $('#set-list').replaceChildren(...sets.map((set) => {
+      const li = document.createElement('li');
+      li.className = set.done ? 'done' : '';
+      const head = document.createElement('div');
+      head.className = 'set-head';
+      const label = document.createElement('span');
+      label.textContent = set.label;
+      const prog = document.createElement('small');
+      prog.textContent = set.done ? '✓ complete' : `${set.badges.filter((b) => b.have).length}/${set.badges.length}`;
+      head.append(label, prog);
+      const row = document.createElement('div');
+      row.className = 'set-row';
+      row.append(...set.badges.map((b) => badgeEl(b, b.have ? 'sm' : 'sm missing')));
+      li.append(head, row);
+      return li;
+    }));
+    tickSwap();
+  }
+
+  // Someone scanned me and took a badge; I got a fresh one.
+  function noticeGiven(prev, s) {
+    const now_ = new Set(s.holds.map((b) => b.id)), before = new Set(prev.holds.map((b) => b.id));
+    const lost = prev.holds.filter((b) => !now_.has(b.id));
+    const got = s.holds.filter((b) => !before.has(b.id));
+    const pts = s.score - prev.score;
+    let msg = lost.length ? `You gave away ${lost.map(badgeText).join(', ')}` : 'You gave a badge away';
+    if (got.length) msg += ` · new: ${got.map(badgeText).join(', ')}`;
+    if (pts > 0) msg += ` +${pts}`;
+    toast(msg, 'gold');
+    burst(['#ffd166', '#ffffff', teamColor(s.team)]);
+  }
+
+  let swapping = false;
+  function tickSwap() {
+    if (!state?.holds) return;
+    const wait = (state.swapAt || 0) - now();
+    const secs = Math.ceil(wait / 1000);
+    const label = wait > 0 ? `⏳ ${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}` : 'Swap';
+    for (const btn of document.querySelectorAll('#hunt-list button')) {
+      btn.disabled = swapping || wait > 0;
+      btn.textContent = label;
+    }
+  }
+
+  async function swap(b) {
+    if (swapping) return;
+    swapping = true;
+    tickSwap();
+    try {
+      const before = new Set(state.wants.map((w) => w.id));
+      const s = await api('/api/swap', { badge: b.id });
+      render(s);
+      const add = s.wants.find((w) => !before.has(w.id));
+      toast(add ? `Now hunting ${badgeText(add)} instead of ${badgeText(b)}` : `Stopped hunting ${badgeText(b)}`);
+    } catch (err) {
+      toast(err.message, 'bad');
+      if (err.status === 429) refresh(); // resync the cooldown
+    } finally {
+      swapping = false;
+      tickSwap();
+    }
+  }
+
+  let tradeTimer;
+  function showTrade(r) {
+    const tr = r.trade, info = tr.info ?? { id: tr.badge, label: tr.badge, icon: '' };
+    $('#trade-icon').replaceChildren(badgeEl({ ...info, rare: info.rare || tr.rare }));
+    $('#trade-title').textContent = `You got ${info.label} from ${r.with.name}! +${r.pts}`;
+    const extra = [];
+    if (tr.rare) extra.push('Rare badge ×2');
+    for (const id of tr.sets ?? []) extra.push(`Set ${state?.sets?.find((x) => x.id === id)?.label ?? id} complete!`);
+    if (r.met) extra.push('New connection');
+    if (r.bounty) extra.push('★ bounty bonus');
+    if (r.rainbow) extra.push('🌈 every colour!');
+    $('#trade-extra').textContent = extra.join(' · ');
+    $('#v-trade').classList.remove('hidden');
+    clearTimeout(tradeTimer);
+    tradeTimer = setTimeout(closeTrade, 7000);
+  }
+  function closeTrade() { clearTimeout(tradeTimer); $('#v-trade').classList.add('hidden'); }
 
   function person(p) {
     const li = document.createElement('li');
@@ -198,16 +377,25 @@
   async function connect(target) {
     try {
       const r = await api('/api/connect', { target });
-      let msg = `You met ${r.with.name}! +${r.pts}`;
-      if (r.bounty) msg += ' ★ bounty bonus';
-      if (r.rainbow) msg += ' 🌈 every colour!';
-      toast(msg, r.bounty || r.rainbow ? 'gold' : '');
-      burst([teamColor(state?.team), teamColor(r.with.team), '#ffd166', '#ffffff']);
+      if (r.trade) {
+        showTrade(r);
+        burst(['#ffd166', '#ffffff', teamColor(state?.team), teamColor(r.with.team), '#ffd166']);
+      } else {
+        let msg = `You met ${r.with.name}! +${r.pts}`;
+        if (r.bounty) msg += ' ★ bounty bonus';
+        if (r.rainbow) msg += ' 🌈 every colour!';
+        toast(msg, r.bounty || r.rainbow ? 'gold' : '');
+        burst([teamColor(state?.team), teamColor(r.with.team), '#ffd166', '#ffffff']);
+      }
       refresh();
       return true;
     } catch (err) {
-      toast(err.message, 'bad');
-      return err.code === 'dupe' || err.code === 'self'; // nothing more to do for these
+      const msg = {
+        stale_qr: 'That code has expired. Ask them to show it again',
+        ambiguous: 'Two people have that code right now. Scan their QR instead',
+      }[err.code] ?? err.message;
+      toast(msg, 'bad');
+      return err.code === 'dupe' || err.code === 'self' || err.code === 'stale_qr'; // nothing more to do for these
     }
   }
 
@@ -259,7 +447,7 @@
     const hit = jsQR(img.data, size, size, { inversionAttempts: 'dontInvert' });
     if (!hit?.data) return;
     const target = parseTarget(hit.data);
-    if (!target?.id || target.room !== ROOM) {
+    if (!target?.target || target.room !== ROOM) {
       if (lastMiss !== hit.data) {
         lastMiss = hit.data;
         toast(target ? "That code is for a different event" : "That's not a Mingle code", 'bad');
@@ -267,14 +455,18 @@
       return;
     }
     closeScanner();
-    connect(target.id);
+    connect(target.target);
   }
 
-  // Personal codes look like https://host/e/<event>/c/<player>.
+  // Personal codes look like https://host/e/<event>/c/<player>.<token>; the
+  // token rotates. Old static /c/<player> codes still parse so the server can
+  // say "expired" instead of "not a Mingle code".
+  const C_PATH = /^\/c\/([\w-]{4,16}(?:\.[\w-]{8})?)$/;
   function parseTarget(text) {
     try {
-      const m = new URL(text).pathname.match(/^\/e\/([a-z0-9-]+)\/c\/([\w-]{4,16})$/);
-      return m ? { room: m[1], id: m[2] } : null;
+      const m = new URL(text).pathname.match(/^\/e\/([a-z0-9-]+)(\/c\/.*)$/);
+      const c = m?.[2].match(C_PATH);
+      return c ? { room: m[1], target: c[1] } : null;
     } catch { return null; }
   }
 
@@ -331,6 +523,8 @@
     if (!/^\d{4}$/.test(code)) return toast('Codes are 4 digits', 'bad');
     if (await connect(code)) closeCode();
   });
+  $('#trade-ok').addEventListener('click', closeTrade);
+  $('#v-trade').addEventListener('click', (e) => { if (e.target.id === 'v-trade') closeTrade(); });
   $('#leave').addEventListener('click', (e) => {
     e.preventDefault();
     if (confirm('Leave the game on this phone? Your score stays on the board, but you will have to join again as a new player.')) {
@@ -341,11 +535,15 @@
 
   // ---------- boot ----------
   (async () => {
-    try { config = await (await fetch(`${BASE}/api/config`)).json(); } catch { /* defaults */ }
+    try {
+      const t0 = Date.now();
+      config = await (await fetch(`${BASE}/api/config`)).json();
+      if (config.serverTime) skew = config.serverTime - (t0 + Date.now()) / 2;
+    } catch { /* defaults */ }
     $('#event-name').textContent = config.eventName || '';
     const qs = new URLSearchParams(location.search);
-    // /c/<id> means someone's QR was opened with the phone's own camera app.
-    const m = location.pathname.slice(BASE.length).match(/^\/c\/([\w-]{4,16})$/);
+    // /c/<id>.<token> means someone's QR was opened with the phone's own camera app.
+    const m = location.pathname.slice(BASE.length).match(C_PATH);
     if (m) pendingTarget = m[1];
     if (m || qs.has('prefill') || qs.has('authError')) history.replaceState(null, '', `${BASE}/`);
     if (me) {

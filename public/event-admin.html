@@ -47,6 +47,27 @@
   .hidden { display: none !important; }
   #login { max-width: 360px; margin: 18vh auto; display: grid; gap: 12px; }
   a { color: var(--gold); }
+  .bgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 4px 20px; }
+  .pack { padding: 8px 0; border-bottom: 1px solid var(--line); }
+  .pack.off .strip { opacity: .35; }
+  .pack label.row { border: 0; padding: 0 0 6px; }
+  .strip { display: flex; flex-wrap: wrap; gap: 4px; }
+  .chip { display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; padding: 0; border-radius: 50%; background: var(--bg); border: 2px solid var(--line); font-size: 17px; line-height: 1; cursor: pointer; color: var(--ink); font-weight: 400; }
+  .chip img { height: 18px; width: 18px; }
+  .chip.rare { border-color: var(--gold); box-shadow: 0 0 0 2px rgba(255, 209, 102, .35), 0 0 10px rgba(255, 209, 102, .5); }
+  .chip:disabled { cursor: default; opacity: 1; }
+  .elist { display: grid; gap: 6px; }
+  .erow { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+  .erow input.ic { width: 52px; text-align: center; }
+  .erow input.lb { flex: 1; min-width: 120px; }
+  .erow button.x { padding: 6px 10px; }
+  .erow select { max-width: 170px; }
+  .sub { margin: 14px 0 6px; font-weight: 700; }
+  .sub small { color: var(--dim); font-weight: 400; }
+  .preview { font-weight: 700; }
+  .preview.bad { color: var(--bad); }
+  .tag { color: var(--dim); font-size: 13px; }
+  .tag.bad { color: var(--bad); }
 </style>
 </head>
 <body>
@@ -117,10 +138,27 @@
     </section>
   </div>
 
+  <section class="card" id="badges-card">
+    <h2>Badges <span id="badges-dirty" class="dirty"></span></h2>
+    <label class="row"><span>Badge trading<small>Replaces bounties. Everyone holds a few badges and hunts others; scan someone who holds a badge you hunt to take it, and they get a fresh one.</small></span><input type="checkbox" id="b-enabled"></label>
+    <p class="hint" id="b-status"></p>
+    <div class="sub">Packs <small>· click a badge to make it rare (gold ring, double points)</small></div>
+    <div class="bgrid" id="b-packs"></div>
+    <div class="sub">Custom badges <small>· up to 50, e.g. sponsors, speakers, organizers</small></div>
+    <div class="elist" id="b-custom"></div>
+    <div class="btns" style="margin-top:6px"><button class="ghost" id="b-add-custom">+ Badge</button></div>
+    <div class="sub">Custom sets <small>· optional, 2–6 badges from the selection above; completing one pays the set bonus</small></div>
+    <div class="elist" id="b-sets"></div>
+    <div class="btns" style="margin-top:6px"><button class="ghost" id="b-add-set">+ Set</button></div>
+    <p class="hint">Selection: <span id="b-preview" class="preview"></span></p>
+    <div class="btns" style="margin-top:10px"><button id="b-save">Save badges</button><button class="ghost" id="b-revert">Revert</button></div>
+    <p class="hint" id="b-warn">Changing the theme mid-game is fine: people keep the badges they hold; new deals use the new theme.</p>
+  </section>
+
   <section class="card">
     <h2>People <input id="q" placeholder="search" style="margin-left:10px;text-transform:none;letter-spacing:0"></h2>
     <div class="players"><table>
-      <thead><tr><th>Name</th><th>Topic</th><th class="num">Score</th><th class="num">Met</th><th>Code</th><th></th></tr></thead>
+      <thead><tr><th>Name</th><th>Topic</th><th class="num">Score</th><th class="num">Met</th><th title="Their current rotating code">Code now</th><th></th></tr></thead>
       <tbody id="people"></tbody>
     </table></div>
     <p class="hint">Rename changes the name everywhere (use it to hide an inappropriate name).</p>
@@ -129,13 +167,16 @@
 
 <div id="toast" class="hidden"></div>
 
-<script>
+<script type="module">
+import { buildCatalog, iconUrl, DEFAULT_PACKS } from '/badges.js';
 (() => {
   const $ = (s) => document.querySelector(s);
   const BASE = (location.pathname.match(/^\/e\/[a-z0-9-]+/) || [''])[0]; // this event's URL prefix
   for (const a of document.querySelectorAll('a[data-page]')) a.href = `${BASE}/${a.dataset.page}`;
   const TEAM = { red: '#ff5b6e', amber: '#ffb547', green: '#4fe08a', blue: '#4aa8ff', violet: '#b77bff' };
-  const LABEL = { pointsPerConnection: 'Points per connection', bountyBonus: 'Bounty bonus (each side)', rainbowBonus: 'Meet-every-colour bonus', bountyCount: 'Bounties at once' };
+  const LABEL = { pointsPerConnection: 'Points per connection', bountyBonus: 'Bounty bonus (each side)', rainbowBonus: 'Meet-every-colour bonus', bountyCount: 'Bounties at once',
+    tradeReceive: 'Badge received (scanner)', tradeGive: 'Badge given (holder)', rareMultiplier: 'Rare badge multiplier', setBonus: 'Set completed bonus' };
+  const BOUNTY_RULES = new Set(['bountyBonus', 'bountyCount']);
   let token = localStorage.getItem('mingle.admin') || '';
   let status = null, players = [];
 
@@ -179,6 +220,9 @@
     for (const k of ['joinsOpen', 'connectsOpen', 'showJoinQr']) $(`#${k}`).checked = status.settings[k];
     if (document.activeElement !== $('#eventName')) $('#eventName').value = status.settings.eventName;
     if (!$('#rules').dataset.dirty) renderRules(status.rules);
+    else hideBountyRules();
+    renderBadgeStatus();
+    if (!bTheme || (!bDirty && !document.activeElement?.matches('#badges-card input, #badges-card select'))) loadBadgeTheme();
     players = await api('players');
     renderPeople();
   }
@@ -197,7 +241,201 @@
     }));
     delete $('#rules').dataset.dirty;
     $('#rules-dirty').textContent = '';
+    hideBountyRules();
   }
+
+  // Bounties don't exist in badge mode; keep the inputs (Apply sends them) but hide the rows.
+  function hideBountyRules() {
+    for (const inp of $('#rules').querySelectorAll('input')) {
+      if (BOUNTY_RULES.has(inp.dataset.key)) inp.closest('label').classList.toggle('hidden', !!status.badges?.on);
+    }
+  }
+
+  // ---------- badges ----------
+  // Draft theme being edited; saved as {enabled, packs, custom, rare, sets}.
+  let bTheme = null, bDirty = false;
+
+  function loadBadgeTheme() {
+    const t = status.badges?.theme;
+    bTheme = {
+      enabled: !!status.badges?.on,
+      packs: new Set(t?.packs ?? DEFAULT_PACKS),
+      custom: (t?.custom ?? []).map((c) => ({ label: c.label ?? '', icon: c.icon ?? '' })),
+      rare: new Set(t?.rare ?? []),
+      sets: (t?.sets ?? []).map((s) => ({ label: s.label ?? '', badges: [...(s.badges ?? [])] })),
+    };
+    setBadgeDirty(false);
+    renderBadges();
+  }
+
+  function setBadgeDirty(on) {
+    bDirty = on;
+    $('#badges-dirty').textContent = on ? '· not saved' : '';
+  }
+  const touch = () => { setBadgeDirty(true); renderPreview(); };
+
+  function renderBadgeStatus() {
+    const b = status.badges;
+    if (!b) { $('#b-status').textContent = 'This server does not support badge mode.'; return; }
+    $('#b-status').textContent = b.on
+      ? `Live: badge mode on · ${b.count} badges · ${b.trades} trade${b.trades === 1 ? '' : 's'} so far`
+      : `Live: badge mode off${b.trades ? ` · ${b.trades} trades earlier` : ''}`;
+    $('#b-warn').classList.toggle('hidden', !(b.on && status.players));
+  }
+
+  function themeBody() {
+    return {
+      enabled: bTheme.enabled,
+      packs: [...bTheme.packs],
+      custom: bTheme.custom.filter((c) => c.label.trim()).map((c) => ({ label: c.label, icon: c.icon })),
+      rare: [...bTheme.rare],
+      sets: bTheme.sets.filter((s) => s.label.trim()).map((s) => ({ label: s.label, badges: s.badges })),
+    };
+  }
+  // The exact catalog the server will build (same module), or {error}.
+  function preview() {
+    try { return buildCatalog(themeBody()); } catch (e) { return { error: e.message, badges: [], sets: [] }; }
+  }
+
+  function iconEl(icon) {
+    const url = iconUrl(icon);
+    if (!url) return document.createTextNode(icon);
+    const img = document.createElement('img');
+    img.src = url; img.alt = ''; img.height = 20;
+    return img;
+  }
+  function chip(badge, clickable = true) {
+    const c = document.createElement('button');
+    c.type = 'button';
+    c.className = 'chip';
+    c.dataset.id = badge.id;
+    c.title = badge.label;
+    c.append(iconEl(badge.icon));
+    c.classList.toggle('rare', bTheme.rare.has(badge.id));
+    if (clickable) {
+      c.title += ' · click to toggle rare';
+      c.addEventListener('click', () => {
+        if (bTheme.rare.has(badge.id)) bTheme.rare.delete(badge.id); else bTheme.rare.add(badge.id);
+        for (const el of document.querySelectorAll('#badges-card .chip')) if (el.dataset.id === badge.id) el.classList.toggle('rare', bTheme.rare.has(badge.id));
+        touch();
+      });
+    } else c.disabled = true;
+    return c;
+  }
+
+  function renderBadges() {
+    $('#b-enabled').checked = bTheme.enabled;
+    $('#b-packs').replaceChildren(...(status.packs ?? []).map((pk) => {
+      const d = document.createElement('div');
+      d.className = 'pack';
+      d.innerHTML = '<label class="row"><span><b></b><small></small></span><input type="checkbox"></label><div class="strip"></div>';
+      d.querySelector('b').textContent = pk.label;
+      d.querySelector('small').textContent = `${pk.badges.length} badges · ${pk.sets} sets`;
+      const cb = d.querySelector('input');
+      cb.checked = bTheme.packs.has(pk.id);
+      d.classList.toggle('off', !cb.checked);
+      cb.addEventListener('change', () => {
+        if (cb.checked) bTheme.packs.add(pk.id); else bTheme.packs.delete(pk.id);
+        d.classList.toggle('off', !cb.checked);
+        touch();
+      });
+      d.querySelector('.strip').append(...pk.badges.map((b) => chip(b)));
+      return d;
+    }));
+    renderCustom();
+    renderSets();
+    renderPreview();
+  }
+
+  function renderCustom() {
+    $('#b-custom').replaceChildren(...bTheme.custom.map((c, i) => {
+      const r = document.createElement('div');
+      r.className = 'erow';
+      r.innerHTML = '<span class="cchip"></span><input class="ic" maxlength="8" placeholder="⭐" title="Emoji icon"><input class="lb" maxlength="24" placeholder="Label, e.g. Acme Corp"><button class="ghost x" title="Remove">✕</button>';
+      const [ic, lb] = r.querySelectorAll('input');
+      ic.value = c.icon; lb.value = c.label;
+      ic.addEventListener('input', () => { c.icon = ic.value; touch(); });
+      lb.addEventListener('input', () => { c.label = lb.value; touch(); });
+      r.querySelector('button.x').addEventListener('click', () => { bTheme.custom.splice(i, 1); renderCustom(); touch(); });
+      return r;
+    }));
+    $('#b-add-custom').disabled = bTheme.custom.length >= 50;
+  }
+
+  function renderSets() {
+    $('#b-sets').replaceChildren(...bTheme.sets.map((s, i) => {
+      const r = document.createElement('div');
+      r.className = 'erow';
+      r.innerHTML = '<input class="lb" maxlength="24" placeholder="Set name, e.g. Sponsors"><span class="strip"></span><select><option value="">+ badge…</option></select><span class="tag"></span><button class="ghost x" title="Remove set">✕</button>';
+      const lb = r.querySelector('input');
+      lb.value = s.label;
+      lb.addEventListener('input', () => { s.label = lb.value; touch(); });
+      r.querySelector('button.x').addEventListener('click', () => { bTheme.sets.splice(i, 1); renderSets(); touch(); });
+      r.querySelector('select').addEventListener('change', (e) => {
+        if (e.target.value && s.badges.length < 6 && !s.badges.includes(e.target.value)) s.badges.push(e.target.value);
+        renderSets(); touch();
+      });
+      return r;
+    }));
+    $('#b-add-set').disabled = bTheme.sets.length >= 20;
+  }
+
+  // Same normalisation as badges.js, to match draft rows to built badges/sets.
+  const cleanLabel = (v) => String(v ?? '').replace(/[\u0000-\u001f\u007f-\u009f<>]/g, '').replace(/\s+/g, ' ').trim().slice(0, 24).trim();
+
+  // Everything derived from the computed catalog: preview line, custom icons, set pickers.
+  function renderPreview() {
+    const cat = preview();
+    const byId = new Map(cat.badges.map((b) => [b.id, b]));
+    const el = $('#b-preview');
+    el.className = cat.error ? 'preview bad' : 'preview';
+    const rare = cat.badges.filter((b) => b.rare).length;
+    el.textContent = cat.error
+      ? `${cat.error === 'No badges' ? 'Too few badges (need at least 6)' : cat.error}`
+      : `${cat.badges.length} badges${rare ? ` (${rare} rare)` : ''}, ${cat.sets.length} sets`;
+    $('#b-save').disabled = bTheme.enabled && !!cat.error;
+
+    // Custom badge rows: show the resulting chip (click for rare) next to the inputs.
+    const customs = cat.badges.filter((b) => b.id.startsWith('custom.'));
+    for (const [i, row] of [...$('#b-custom').children].entries()) {
+      const b = customs.find((x) => x.label === cleanLabel(bTheme.custom[i]?.label));
+      row.querySelector('.cchip').replaceChildren(...(b ? [chip(b)] : []));
+    }
+
+    // Set rows: chips of chosen badges (click removes), picker of the current catalog, validity tag.
+    const builtSets = new Set(cat.sets.map((x) => x.label));
+    for (const [i, row] of [...$('#b-sets').children].entries()) {
+      const s = bTheme.sets[i];
+      const strip = row.querySelector('.strip');
+      strip.replaceChildren(...s.badges.map((id) => {
+        const b = byId.get(id) ?? { id, label: `${id} (not in selection)`, icon: '❔' };
+        const c = chip(b, false);
+        c.disabled = false;
+        c.title = `${b.label} · click to remove`;
+        c.addEventListener('click', () => { s.badges = s.badges.filter((x) => x !== id); renderSets(); touch(); });
+        return c;
+      }));
+      const sel = row.querySelector('select');
+      sel.replaceChildren(new Option(s.badges.length >= 6 ? 'max 6' : '+ badge…', ''),
+        ...cat.badges.filter((b) => !s.badges.includes(b.id)).map((b) => new Option(`${iconUrl(b.icon) ? '' : `${b.icon} `}${b.label}`, b.id)));
+      sel.disabled = s.badges.length >= 6;
+      const valid = s.badges.filter((id) => byId.has(id)).length;
+      const tag = row.querySelector('.tag');
+      const ok = builtSets.has(cleanLabel(s.label));
+      tag.textContent = ok ? `${valid} badges` : !s.label.trim() ? 'needs a name' : valid < 2 ? 'needs 2–6 badges' : 'ignored (duplicate name?)';
+      tag.className = ok ? 'tag' : 'tag bad';
+    }
+  }
+
+  const saveBadges = run(async () => {
+    const body = themeBody();
+    body.rare = body.rare.filter((id) => preview().badges.some((b) => b.id === id));
+    const r = await api('badges', body);
+    toast(r.on ? `Badge mode on · ${r.count} badges` : 'Badge mode off');
+    setBadgeDirty(false);
+    await refresh();
+    loadBadgeTheme();
+  });
 
   function renderPeople() {
     const q = $('#q').value.trim().toLowerCase();
@@ -274,6 +512,20 @@
     refresh();
   }));
   $('#q').addEventListener('input', renderPeople);
+  $('#b-enabled').addEventListener('change', (e) => { bTheme.enabled = e.target.checked; touch(); });
+  $('#b-add-custom').addEventListener('click', () => {
+    if (bTheme.custom.length >= 50) return;
+    bTheme.custom.push({ label: '', icon: '' });
+    renderCustom(); touch();
+    $('#b-custom').lastElementChild?.querySelector('input.lb').focus();
+  });
+  $('#b-add-set').addEventListener('click', () => {
+    bTheme.sets.push({ label: '', badges: [] });
+    renderSets(); touch();
+    $('#b-sets').lastElementChild?.querySelector('input.lb').focus();
+  });
+  $('#b-save').addEventListener('click', saveBadges);
+  $('#b-revert').addEventListener('click', loadBadgeTheme);
 
   if (token) {
     run(async () => { await refresh(); $('#app').classList.remove('hidden'); })();

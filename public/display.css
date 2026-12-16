@@ -70,3 +70,28 @@ canvas { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block;
 #awards { z-index: 4; }
 #eventname { font-size: 20px; font-weight: 700; color: var(--ink); opacity: .85; margin-top: -2px; }
 #eventname:empty { display: none; }
+
+/* ---------- badge mode ---------- */
+#wantedbox { display: none; }
+body.badgemode #wantedbox { display: block; }
+body.badgemode #bountybox { display: none; }
+#wanted { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+#wanted li { display: flex; align-items: center; gap: 12px; }
+#wanted li .big { width: 44px; height: 44px; flex: none; display: grid; place-items: center; font-size: 30px; line-height: 1;
+  border-radius: 50%; background: radial-gradient(circle at 50% 35%, #2b3160, #0b0d20); border: 2px solid rgba(190, 200, 255, .5); padding: 7px; object-fit: contain; }
+#wanted li.rare .big { border-color: var(--gold); box-shadow: 0 0 14px rgba(255, 209, 102, .55); }
+#wanted .wl { font-size: 18px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 190px; }
+#wanted .wl .star { color: var(--gold); }
+#wanted .wn { color: var(--dim); font-size: 13px; font-variant-numeric: tabular-nums; }
+#wanted li.empty { color: var(--dim); font-size: 14px; }
+#ticker .bicon { display: inline-block; width: 1.25em; height: 1.25em; vertical-align: -0.25em; text-align: center; line-height: 1.25em; margin: 0 1px; }
+#ticker img.bicon { padding: 1px; }
+#ticker .blabel { font-weight: 700; }
+#ticker .setname { color: var(--gold); }
+#ticker .item .tag.rare { background: linear-gradient(90deg, #ffd166, #fff1c2, #ffd166); }
+#ticker .item .new { font-size: 13px; opacity: .55; margin-left: 8px; }
+#awards { padding: 0 340px 0 20px; } /* keep cards clear of the sidebar, which stays on top */
+#awards .cards { flex-wrap: wrap; justify-content: center; gap: 22px; }
+#awards .card { width: 270px; }
+#awards .card:nth-child(4) { animation-delay: 1.2s; }
+#awards .card:nth-child(5) { animation-delay: 1.6s; }
