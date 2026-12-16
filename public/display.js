@@ -575,6 +575,17 @@
       o.connect(g).connect(ac.destination);
       o.start(when); o.stop(when + dur + 0.05);
     }
+    // Token bucket: ~3 routine sounds a second at most, so a busy room hums
+    // instead of chattering. Rare badges and sets always play.
+    const RATE = 3, BURST = 4;
+    let tokens = BURST, last = 0;
+    function allow(important) {
+      const t = ac.currentTime;
+      tokens = Math.min(BURST, tokens + (t - last) * RATE); last = t;
+      if (tokens >= 1) { tokens -= 1; return true; }
+      if (important) { tokens = Math.max(tokens - 1, -BURST); return true; }
+      return false;
+    }
     return {
       get on() { return !!ac && ac.state === 'running'; },
       toggle() {
@@ -582,14 +593,14 @@
         else if (ac.state === 'running') return ac.suspend();
         ac.resume();
       },
-      join(n) { if (this.on) note(freq(n, -1), ac.currentTime, 0.5, 0.05, 'triangle'); },
+      join(n) { if (this.on && allow(false)) note(freq(n, -1), ac.currentTime, 0.5, 0.05, 'triangle'); },
       connect(na, nb) {
-        if (!this.on) return;
+        if (!this.on || !allow(false)) return;
         const t = ac.currentTime;
         note(freq(na), t); note(freq(nb, 1), t + 0.09);
       },
       trade(ta, tb, rare, set) {
-        if (!this.on) return;
+        if (!this.on || !allow(rare || set)) return;
         const t = ac.currentTime;
         note(freq(ta, 1), t, 0.25, 0.05, 'triangle');
         note(freq(tb, 1) * 1.5, t + FLY / 1000, 0.4, 0.07);
@@ -733,6 +744,9 @@
   const perf = { ms: 0, lite: false, frames: 0, sec: {} }; // sec: smoothed ms per stage
   let lapT = 0;
   const lap = (name) => { const t = now(); perf.sec[name] = (perf.sec[name] ?? 0) * 0.95 + (t - lapT) * 0.05; lapT = t; };
+  const GLOW_BUSY = 12; // active nodes before glows start to dim
+  const FX_BUSY = 10; // live effects before they stop blending additively
+  let activeGlows = 0;
   function frame(t) {
     const w0 = now();
     lapT = w0;
@@ -785,11 +799,18 @@
     ctx.globalAlpha = 1;
 
     lap('edges');
-    // Nodes: glow (additive), then solid core.
+    // Nodes: glow (additive), then solid core. Glows add up, so when many
+    // nodes are active at once (heavy traffic) each one's activity glow is
+    // damped by how many were active last frame; otherwise the centre of
+    // the graph blows out to white.
+    const damp = Math.min(1, Math.sqrt(GLOW_BUSY / Math.max(1, activeGlows)));
+    activeGlows = 0;
     for (const n of nodes.values()) {
       const age = t - n.born;
       const pop = age < 900 ? 1 + 1.2 * Math.sin((age / 900) * Math.PI) : 1;
-      const act = Math.max(0, 1 - (t - n.active) / 3000);
+      const raw = Math.max(0, 1 - (t - n.active) / 3000);
+      if (raw > 0) activeGlows++;
+      const act = raw * damp;
       const r = radius(n) * pop;
       const gs = r * (4.5 + 3 * act + (age < 2000 ? 4 * (1 - age / 2000) : 0)) * (lite ? 0.7 : 1);
       ctx.globalAlpha = 0.55 + 0.45 * act;
@@ -831,8 +852,10 @@
     ctx.globalAlpha = 1;
 
     lap('nodes');
-    // Effects: birth/bounty rings, sparks running along new edges.
-    ctx.globalCompositeOperation = 'lighter';
+    // Effects: birth rings, sparks along new edges, flying badges, set
+    // bursts. Additive blending makes a lone effect glow, but a dozen
+    // overlapping ones add up to a white blob, so busy frames blend normally.
+    ctx.globalCompositeOperation = effects.length > FX_BUSY ? 'source-over' : 'lighter';
     for (let i = effects.length - 1; i >= 0; i--) {
       const e = effects[i];
       const p = (t - e.t0) / e.dur;
