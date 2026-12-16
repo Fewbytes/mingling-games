@@ -4,7 +4,11 @@
   'use strict';
 
   const $ = (s) => document.querySelector(s);
-  const STORE = 'mingle.player';
+  const BASE = (location.pathname.match(/^\/e\/[a-z0-9-]+/) || [''])[0]; // this event's URL prefix
+  const ROOM = BASE.slice(3);
+  // One player per event: someone at two meetups gets two separate players.
+  const STORE = `mingle.player:${ROOM}`;
+  const PENDING = `mingle.pending:${ROOM}`;
   const TEAMS = [ // mirrors server/game.js TEAMS
     { id: 'red', label: 'Red', color: '#ff5b6e' },
     { id: 'amber', label: 'Amber', color: '#ffb547' },
@@ -16,7 +20,7 @@
 
   let me = load();
   let state = null; // last /api/me
-  let pendingTarget = sessionStorage.getItem('mingle.pending'); // survives the OAuth round trip
+  let pendingTarget = sessionStorage.getItem(PENDING); // survives the OAuth round trip
   let prefillId = null;
   let config = { baseUrl: location.origin, providers: [] };
 
@@ -25,7 +29,7 @@
 
   // ---------- api ----------
   async function api(path, body) {
-    const res = await fetch(path, {
+    const res = await fetch(BASE + path, {
       method: body ? 'POST' : 'GET',
       headers: { 'content-type': 'application/json', ...(me && { authorization: `Bearer ${me.token}` }) },
       body: body && JSON.stringify(body),
@@ -52,9 +56,9 @@
     const box = $('#login-buttons');
     box.replaceChildren(...config.providers.map((p) => {
       const a = document.createElement('a');
-      a.href = `/auth/${p.id}/start`;
+      a.href = `${BASE}/auth/${p.id}/start`;
       a.textContent = p.label;
-      a.addEventListener('click', () => { if (pendingTarget) sessionStorage.setItem('mingle.pending', pendingTarget); });
+      a.addEventListener('click', () => { if (pendingTarget) sessionStorage.setItem(PENDING, pendingTarget); });
       return a;
     }));
     $('#login').classList.toggle('hidden', !config.providers.length || !!prefillId);
@@ -62,7 +66,7 @@
 
   async function applyPrefill(id) {
     try {
-      const prof = await (await fetch(`/api/prefill?id=${encodeURIComponent(id)}`)).json();
+      const prof = await (await fetch(`${BASE}/api/prefill?id=${encodeURIComponent(id)}`)).json();
       if (!prof.provider) throw new Error(prof.message || 'Login expired, please try again');
       prefillId = id;
       const f = $('#join-form');
@@ -85,14 +89,14 @@
     el.textContent = 'Join first, then you are connected straight away.';
     el.classList.remove('hidden');
     try {
-      const p = await (await fetch(`/api/player?id=${encodeURIComponent(pendingTarget)}`)).json();
+      const p = await (await fetch(`${BASE}/api/player?id=${encodeURIComponent(pendingTarget)}`)).json();
       if (p.name) el.textContent = `Join to connect with ${p.name}. Already playing in another app or browser? Open it and tap “Scan someone”.`;
     } catch { /* keep generic text */ }
   }
 
   function showHome() {
     show('v-home');
-    const url = `${config.baseUrl}/c/${me.id}`;
+    const url = `${config.baseUrl}${BASE}/c/${me.id}`;
     const qr = qrcode(0, 'M');
     qr.addData(url);
     qr.make();
@@ -254,19 +258,23 @@
     const img = fctx.getImageData(0, 0, size, size);
     const hit = jsQR(img.data, size, size, { inversionAttempts: 'dontInvert' });
     if (!hit?.data) return;
-    const id = parseTarget(hit.data);
-    if (!id) {
-      if (lastMiss !== hit.data) { lastMiss = hit.data; toast("That's not a Mingle code", 'bad'); }
+    const target = parseTarget(hit.data);
+    if (!target?.id || target.room !== ROOM) {
+      if (lastMiss !== hit.data) {
+        lastMiss = hit.data;
+        toast(target ? "That code is for a different event" : "That's not a Mingle code", 'bad');
+      }
       return;
     }
     closeScanner();
-    connect(id);
+    connect(target.id);
   }
 
+  // Personal codes look like https://host/e/<event>/c/<player>.
   function parseTarget(text) {
     try {
-      const m = new URL(text).pathname.match(/^\/c\/([\w-]{4,16})$/);
-      return m?.[1] ?? null;
+      const m = new URL(text).pathname.match(/^\/e\/([a-z0-9-]+)\/c\/([\w-]{4,16})$/);
+      return m ? { room: m[1], id: m[2] } : null;
     } catch { return null; }
   }
 
@@ -295,7 +303,7 @@
       if (f.get('link') && f.get('share') === 'on' && !/linkedin\.com|github\.com|x\.com|twitter\.com/i.test(f.get('link'))) {
         toast('Profile link skipped: only LinkedIn, GitHub or X links are shown', 'bad');
       }
-      sessionStorage.removeItem('mingle.pending');
+      sessionStorage.removeItem(PENDING);
       save(r);
       showHome();
       if (pendingTarget) { await connect(pendingTarget); pendingTarget = null; }
@@ -333,15 +341,15 @@
 
   // ---------- boot ----------
   (async () => {
-    try { config = await (await fetch('/api/config')).json(); } catch { /* defaults */ }
+    try { config = await (await fetch(`${BASE}/api/config`)).json(); } catch { /* defaults */ }
     $('#event-name').textContent = config.eventName || '';
     const qs = new URLSearchParams(location.search);
     // /c/<id> means someone's QR was opened with the phone's own camera app.
-    const m = location.pathname.match(/^\/c\/([\w-]{4,16})$/);
+    const m = location.pathname.slice(BASE.length).match(/^\/c\/([\w-]{4,16})$/);
     if (m) pendingTarget = m[1];
-    if (m || qs.has('prefill') || qs.has('authError')) history.replaceState(null, '', '/');
+    if (m || qs.has('prefill') || qs.has('authError')) history.replaceState(null, '', `${BASE}/`);
     if (me) {
-      sessionStorage.removeItem('mingle.pending');
+      sessionStorage.removeItem(PENDING);
       showHome();
       if (pendingTarget) { connect(pendingTarget); pendingTarget = null; }
       return;

@@ -4,49 +4,36 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
-<title>Mingle Graph · Operator</title>
+<title>Mingle Graph · Events</title>
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
 <style>
-  :root { --bg: #0a0b16; --card: #141629; --ink: #eef0ff; --dim: #8a90b4; --line: #262a48; --gold: #ffd166; --bad: #ff6b7d; --ok: #4fe08a; }
+  :root { --bg: #0a0b16; --card: #141629; --ink: #eef0ff; --dim: #8a90b4; --line: #262a48; --gold: #ffd166; --bad: #ff6b7d; }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.4 ui-rounded, "SF Pro Rounded", system-ui, sans-serif; }
   .wrap { max-width: 980px; margin: 0 auto; padding: 20px 16px 60px; display: grid; gap: 16px; }
-  header { display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; }
+  header { display: flex; align-items: baseline; gap: 14px; }
   h1 { margin: 0; font-size: 26px; }
   h1 span { color: var(--gold); font-weight: 300; }
   h2 { margin: 0 0 12px; font-size: 13px; text-transform: uppercase; letter-spacing: .12em; color: var(--dim); }
-  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 16px; }
   .card { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 16px; }
-  .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; text-align: center; }
-  .stats b { display: block; font-size: 30px; color: var(--gold); font-variant-numeric: tabular-nums; }
-  .stats span { color: var(--dim); font-size: 13px; }
-  label.row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--line); }
-  label.row:last-child { border-bottom: 0; }
-  label small { display: block; color: var(--dim); }
-  input, select { font: inherit; color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; }
-  input[type=number] { width: 80px; text-align: right; }
-  input[type=checkbox] { width: 44px; height: 24px; appearance: none; background: var(--line); border-radius: 12px; position: relative; cursor: pointer; border: 0; padding: 0; flex: none; }
-  input[type=checkbox]::after { content: ''; position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; border-radius: 50%; background: var(--ink); transition: left .15s; }
-  input[type=checkbox]:checked { background: var(--ok); }
-  input[type=checkbox]:checked::after { left: 23px; }
+  input { font: inherit; color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 9px 11px; }
   button { font: inherit; font-weight: 700; border: 0; border-radius: 10px; padding: 9px 14px; background: var(--ink); color: var(--bg); cursor: pointer; }
   button.ghost { background: transparent; color: var(--ink); border: 1px solid var(--line); }
-  button.danger { background: var(--bad); color: #fff; }
-  button:disabled { opacity: .5; cursor: default; }
-  .btns { display: flex; gap: 8px; flex-wrap: wrap; }
+  form.create { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  form.create input[name=name] { flex: 1; min-width: 220px; }
+  form.create input[name=slug] { width: 180px; }
   .hint { color: var(--dim); font-size: 13px; margin: 8px 0 0; }
-  .dirty { color: var(--gold); }
   table { width: 100%; border-collapse: collapse; }
-  td, th { text-align: left; padding: 6px 4px; border-bottom: 1px solid var(--line); }
+  td, th { text-align: left; padding: 8px 4px; border-bottom: 1px solid var(--line); vertical-align: middle; }
   th { color: var(--dim); font-weight: 600; font-size: 13px; }
   td.num { text-align: right; font-variant-numeric: tabular-nums; }
-  .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; }
-  .players { max-height: 420px; overflow: auto; }
+  td .slug { color: var(--dim); font-size: 13px; }
+  td.links a { margin-right: 10px; color: var(--gold); }
+  tr.archived td { opacity: .5; }
   #toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: var(--ink); color: var(--bg); padding: 10px 16px; border-radius: 12px; font-weight: 700; }
   #toast.bad { background: var(--bad); color: #fff; }
   .hidden { display: none !important; }
   #login { max-width: 360px; margin: 18vh auto; display: grid; gap: 12px; }
-  a { color: var(--gold); }
 </style>
 </head>
 <body>
@@ -60,69 +47,28 @@
 
 <div id="app" class="wrap hidden">
   <header>
-    <h1>mingle<span>graph</span> operator</h1>
-    <a href="/display" target="_blank">display ↗</a>
-    <a href="/print" target="_blank">labels ↗</a>
-    <a href="/" target="_blank">phone ↗</a>
+    <h1>mingle<span>graph</span> events</h1>
     <span style="flex:1"></span>
     <button class="ghost" id="logout">Lock</button>
   </header>
 
-  <section class="card stats">
-    <div><b id="s-players">–</b><span>people</span></div>
-    <div><b id="s-connections">–</b><span>connections</span></div>
-    <div><b id="s-displays">–</b><span>screens live</span></div>
-    <div><b id="s-events">–</b><span>events</span></div>
+  <section class="card">
+    <h2>New event</h2>
+    <form class="create" id="create" autocomplete="off">
+      <input name="name" maxlength="60" placeholder="Event name, e.g. DevOps Days TLV 2027" required>
+      <input name="slug" maxlength="31" placeholder="URL id (optional)" pattern="[a-z0-9][a-z0-9\-]{1,30}">
+      <button>Create</button>
+    </form>
+    <p class="hint" id="preview">Players join at <b>/e/&lt;id&gt;/</b>. The id is made from the name if you leave it empty.</p>
   </section>
 
-  <div class="grid">
-    <section class="card">
-      <h2>Game</h2>
-      <label class="row"><span>Event name<small>On the big screen and phones</small></span><input id="eventName" maxlength="60" placeholder="e.g. DevOps Days TLV"></label>
-      <label class="row"><span>Joining open<small>New people can sign up</small></span><input type="checkbox" id="joinsOpen"></label>
-      <label class="row"><span>Connecting open<small>Turn off to freeze scores for awards</small></span><input type="checkbox" id="connectsOpen"></label>
-      <label class="row"><span>Join QR on big screen<small>Turn off if you printed labels</small></span><input type="checkbox" id="showJoinQr"></label>
-      <p class="hint">Changes apply immediately.</p>
-    </section>
-
-    <section class="card">
-      <h2>Big screen</h2>
-      <div class="btns">
-        <button data-cmd="awards">Show awards</button>
-        <button class="ghost" data-cmd="hideAwards">Hide awards</button>
-        <button class="ghost" data-cmd="replay">Replay night</button>
-        <button class="ghost" data-cmd="live">Back to live</button>
-      </div>
-      <p class="hint">Sent to every open display. Replay speed: <input id="speed" type="number" min="0" placeholder="auto" style="width:70px"> × (empty = fits in ~90 s)</p>
-    </section>
-
-    <section class="card">
-      <h2>Scoring <span id="rules-dirty" class="dirty"></span></h2>
-      <div id="rules"></div>
-      <div class="btns" style="margin-top:10px"><button id="save-rules">Apply</button><button class="ghost" id="default-rules">Defaults</button></div>
-      <p class="hint">Applies to connections from now on; earlier points stay.</p>
-    </section>
-
-    <section class="card">
-      <h2>Data</h2>
-      <div class="btns">
-        <button class="ghost" id="export">Download event log</button>
-      </div>
-      <p class="hint">The JSON includes names, topics and profile links, but not player tokens.</p>
-      <h2 style="margin-top:20px">Reset game</h2>
-      <p class="hint" style="margin-top:0">Deletes every player and connection. Phones that already joined must join again. Settings stay; scoring changes stay if ticked.</p>
-      <label class="row"><span>Keep scoring changes</span><input type="checkbox" id="keepRules" checked></label>
-      <div class="btns"><input id="confirm" placeholder="type RESET" autocomplete="off"><button class="danger" id="reset" disabled>Reset game</button></div>
-    </section>
-  </div>
-
   <section class="card">
-    <h2>People <input id="q" placeholder="search" style="margin-left:10px;text-transform:none;letter-spacing:0"></h2>
-    <div class="players"><table>
-      <thead><tr><th>Name</th><th>Topic</th><th class="num">Score</th><th class="num">Met</th><th>Code</th><th></th></tr></thead>
-      <tbody id="people"></tbody>
-    </table></div>
-    <p class="hint">Rename changes the name everywhere (use it to hide an inappropriate name).</p>
+    <h2>Events</h2>
+    <table>
+      <thead><tr><th>Event</th><th class="num">People</th><th class="num">Connections</th><th>Last activity</th><th>Open</th><th></th></tr></thead>
+      <tbody id="rooms"></tbody>
+    </table>
+    <p class="hint">Archived events are hidden from the start page but keep their data and links. Reset an event's data from its own admin page.</p>
   </section>
 </div>
 
@@ -131,19 +77,18 @@
 <script>
 (() => {
   const $ = (s) => document.querySelector(s);
-  const TEAM = { red: '#ff5b6e', amber: '#ffb547', green: '#4fe08a', blue: '#4aa8ff', violet: '#b77bff' };
-  const LABEL = { pointsPerConnection: 'Points per connection', bountyBonus: 'Bounty bonus (each side)', rainbowBonus: 'Meet-every-colour bonus', bountyCount: 'Bounties at once' };
   let token = localStorage.getItem('mingle.admin') || '';
-  let status = null, players = [];
 
-  async function api(path, body) {
-    const res = await fetch(`/api/admin/${path}`, {
-      method: body ? 'POST' : 'GET',
+  async function api(path, method = 'GET', body) {
+    const res = await fetch(path, {
+      method, body: body && JSON.stringify(body),
       headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
-      body: body && JSON.stringify(body),
     });
-    if (res.status === 401 || res.status === 404) { lock(res.status === 404 ? 'ADMIN_TOKEN is not set on the server' : 'Wrong token'); throw new Error('auth'); }
-    const data = res.headers.get('content-type')?.includes('json') ? await res.json() : await res.blob();
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 401 || (res.status === 404 && path === '/api/admin/rooms')) {
+      lock(res.status === 404 ? 'ADMIN_TOKEN is not set on the server' : 'Wrong token');
+      throw new Error('auth');
+    }
     if (!res.ok) throw new Error(data.message || 'Request failed');
     return data;
   }
@@ -156,7 +101,6 @@
     tt = setTimeout(() => el.classList.add('hidden'), 2600);
   }
   const run = (fn) => async (...a) => { try { await fn(...a); } catch (e) { if (e.message !== 'auth') toast(e.message, true); } };
-
   function lock(msg) {
     token = '';
     localStorage.removeItem('mingle.admin');
@@ -164,68 +108,36 @@
     $('#login').classList.remove('hidden');
     if (msg) toast(msg, true);
   }
+  const ago = (t) => {
+    if (!t) return '–';
+    const m = Math.round((Date.now() - t) / 60000);
+    return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : new Date(t).toLocaleDateString();
+  };
 
   async function refresh() {
-    status = await api('status');
-    $('#s-players').textContent = status.players;
-    $('#s-connections').textContent = status.connections;
-    $('#s-displays').textContent = status.displays;
-    $('#s-events').textContent = status.events;
-    for (const k of ['joinsOpen', 'connectsOpen', 'showJoinQr']) $(`#${k}`).checked = status.settings[k];
-    if (document.activeElement !== $('#eventName')) $('#eventName').value = status.settings.eventName;
-    if (!$('#rules').dataset.dirty) renderRules(status.rules);
-    players = await api('players');
-    renderPeople();
-  }
-
-  function renderRules(rules) {
-    $('#rules').replaceChildren(...status.editableRules.map((k) => {
-      const l = document.createElement('label');
-      l.className = 'row';
-      l.innerHTML = `<span></span><input type="number" min="0" max="50">`;
-      l.querySelector('span').textContent = LABEL[k] ?? k;
-      const inp = l.querySelector('input');
-      inp.value = rules[k];
-      inp.dataset.key = k;
-      inp.addEventListener('input', () => { $('#rules').dataset.dirty = '1'; $('#rules-dirty').textContent = '· not applied'; });
-      return l;
-    }));
-    delete $('#rules').dataset.dirty;
-    $('#rules-dirty').textContent = '';
-  }
-
-  function renderPeople() {
-    const q = $('#q').value.trim().toLowerCase();
-    const rows = players
-      .filter((p) => !q || p.name.toLowerCase().includes(q) || (p.topic || '').toLowerCase().includes(q) || p.code === q)
-      .sort((a, b) => b.score - a.score);
-    $('#people').replaceChildren(...rows.map((p) => {
+    const rooms = await api('/api/admin/rooms');
+    $('#rooms').replaceChildren(...rooms.map((r) => {
       const tr = document.createElement('tr');
-      tr.innerHTML = '<td><span class="dot"></span><span class="n"></span></td><td class="t"></td><td class="num s"></td><td class="num d"></td><td class="c"></td><td><button class="ghost">Rename</button></td>';
-      tr.querySelector('.dot').style.background = TEAM[p.team] ?? '#888';
-      tr.querySelector('.n').textContent = p.name;
-      if (p.link) { const a = document.createElement('a'); a.href = p.link; a.target = '_blank'; a.rel = 'noopener noreferrer'; a.textContent = ' ↗'; tr.querySelector('.n').after(a); }
-      tr.querySelector('.t').textContent = p.topic || '';
-      tr.querySelector('.s').textContent = p.score;
-      tr.querySelector('.d').textContent = p.degree;
-      tr.querySelector('.c').textContent = p.code;
-      tr.querySelector('button').addEventListener('click', run(async () => {
-        const name = prompt(`New name for ${p.name}`, 'Guest');
-        if (!name) return;
-        await api('rename', { id: p.id, name });
-        toast('Renamed');
+      if (r.archived) tr.className = 'archived';
+      tr.innerHTML = '<td><b class="n"></b><br><span class="slug"></span></td><td class="num p"></td><td class="num c"></td><td class="t"></td>' +
+        '<td class="links"><a data-p="admin">admin</a><a data-p="display">display</a><a data-p="">phone</a><a data-p="print">labels</a></td><td><button class="ghost"></button></td>';
+      tr.querySelector('.n').textContent = r.name;
+      tr.querySelector('.slug').textContent = `/e/${r.slug}/`;
+      tr.querySelector('.p').textContent = r.players;
+      tr.querySelector('.c').textContent = r.connections;
+      tr.querySelector('.t').textContent = ago(r.last_event);
+      for (const a of tr.querySelectorAll('a')) { a.href = `/e/${r.slug}/${a.dataset.p}`; a.target = '_blank'; }
+      const b = tr.querySelector('button');
+      b.textContent = r.archived ? 'Unarchive' : 'Archive';
+      b.addEventListener('click', run(async () => {
+        await api(`/api/admin/rooms/${r.slug}`, 'PATCH', { archived: !r.archived });
         refresh();
       }));
       return tr;
     }));
+    if (!rooms.length) $('#rooms').innerHTML = '<tr><td colspan="6" style="color:var(--dim)">No events yet. Create one above.</td></tr>';
   }
 
-  const saveSetting = run(async (patch) => {
-    status.settings = await api('settings', patch);
-    toast('Saved');
-  });
-
-  // ---------- wiring ----------
   $('#login').addEventListener('submit', run(async (e) => {
     e.preventDefault();
     token = $('#tok').value.trim();
@@ -235,47 +147,17 @@
     $('#app').classList.remove('hidden');
   }));
   $('#logout').addEventListener('click', () => lock());
-  for (const k of ['joinsOpen', 'connectsOpen', 'showJoinQr']) $(`#${k}`).addEventListener('change', (e) => saveSetting({ [k]: e.target.checked }));
-  $('#eventName').addEventListener('change', (e) => saveSetting({ eventName: e.target.value }));
-  for (const b of document.querySelectorAll('[data-cmd]')) {
-    b.addEventListener('click', run(async () => {
-      const r = await api('command', { cmd: b.dataset.cmd, speed: Number($('#speed').value) || undefined });
-      toast(r.sent ? `Sent to ${r.sent} screen${r.sent > 1 ? 's' : ''}` : 'No screens are open', !r.sent);
-    }));
-  }
-  $('#save-rules').addEventListener('click', run(async () => {
-    const body = {};
-    for (const inp of $('#rules').querySelectorAll('input')) body[inp.dataset.key] = Number(inp.value);
-    const rules = await api('rules', body);
-    renderRules(rules);
-    toast('Scoring updated');
-  }));
-  $('#default-rules').addEventListener('click', () => { renderRules(status.defaultRules); $('#rules').dataset.dirty = '1'; $('#rules-dirty').textContent = '· not applied'; });
-  $('#export').addEventListener('click', run(async () => {
-    const blob = new Blob([JSON.stringify(await api('export'), null, 1)], { type: 'application/json' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = `mingle-${new Date().toISOString().slice(0, 16).replace(':', '')}.json`;
-    a.click();
-    URL.revokeObjectURL(a.href);
-  }));
-  $('#confirm').addEventListener('input', (e) => { $('#reset').disabled = e.target.value !== 'RESET'; });
-  $('#reset').addEventListener('click', run(async () => {
-    await api('reset', { confirm: 'RESET', keepRules: $('#keepRules').checked });
-    $('#confirm').value = '';
-    $('#reset').disabled = true;
-    delete $('#rules').dataset.dirty;
-    toast('Game reset');
+  $('#create').addEventListener('submit', run(async (e) => {
+    e.preventDefault();
+    const f = new FormData(e.target);
+    const room = await api('/api/admin/rooms', 'POST', { name: f.get('name'), slug: f.get('slug') || undefined });
+    e.target.reset();
+    toast(`Created /e/${room.slug}/`);
     refresh();
   }));
-  $('#q').addEventListener('input', renderPeople);
 
-  if (token) {
-    run(async () => { await refresh(); $('#app').classList.remove('hidden'); })();
-  } else {
-    $('#login').classList.remove('hidden');
-  }
-  setInterval(() => { if (token && !document.hidden) run(refresh)(); }, 5000);
+  if (token) run(async () => { await refresh(); $('#app').classList.remove('hidden'); })();
+  else $('#login').classList.remove('hidden');
 })();
 </script>
 </body>

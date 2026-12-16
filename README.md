@@ -2,7 +2,16 @@
 
 A mingling game for meetups. People meet in person and scan each other's QR code with their phone. A projector page shows a live, Gource-style graph of who has met whom.
 
-Production: **https://mingling.fewbytes.com** (phone) · **/display** (projector) · **/admin** (operator) · **/print** (join-QR labels)
+Production: **https://mingling.fewbytes.com**. It runs many events side by side, each under its own URL:
+
+| | |
+|---|---|
+| `/` | Event picker. It goes straight to the event when only one is active |
+| `/admin` | All events: create, archive, see counts, open each event's pages |
+| `/e/<event>/` | Phone (join, QR code, scanning) |
+| `/e/<event>/display` | Projector |
+| `/e/<event>/admin` | That event's operator page |
+| `/e/<event>/print` | That event's join-QR labels |
 
 ![Big screen during a simulated meetup: 83 people, 209 connections](docs/display.png)
 
@@ -12,12 +21,12 @@ Production: **https://mingling.fewbytes.com** (phone) · **/display** (projector
 
 <br clear="right">
 
-- **Phone** (`/`): join with a name, a colour, and optionally a topic and a profile link. It can also fill the form from GitHub, LinkedIn or X. It shows your QR code and a 4-digit fallback code, and lets you scan other people. It also shows your score, rank, bounties, the "meet every colour" goal and the people you've met.
-- **Display** (`/display`): force-directed graph (d3-force on Canvas 2D) with glow, edge pulses, fading labels, camera drift and zoom-to-fit. It also has a ticker, a leaderboard, bounties, colour totals, a QR code people can scan to join, replay mode and awards.
+- **Phone** (`/e/<event>/`): a phone keeps a separate player for each event. Join with a name, a colour, and optionally a topic and a profile link. It can also fill the form from GitHub, LinkedIn or X. It shows your QR code and a 4-digit fallback code, and lets you scan other people. It also shows your score, rank, bounties, the "meet every colour" goal and the people you've met.
+- **Display** (`/e/<event>/display`): force-directed graph (d3-force on Canvas 2D) with glow, edge pulses, fading labels, camera drift and zoom-to-fit. It also has a ticker, a leaderboard, bounties, colour totals, a QR code people can scan to join, replay mode and awards.
 - **Backend** (Cloudflare):
-  - A Worker (`src/worker.js`) in front of static assets.
-  - One Durable Object, `GameRoom` (`src/room.js`), owns the live game. It keeps the state in memory and streams updates to displays over SSE.
-  - D1 stores the append-only event log (`events` table). The room replays it whenever it starts.
+  - A Worker (`src/worker.js`) in front of static assets. It looks up the event in D1 (`src/rooms.js`) and routes `/e/<event>/…` to that event's Durable Object.
+  - One Durable Object per event, `GameRoom` (`src/room.js`), named by the event's URL id. It keeps that event's game in memory and streams updates to displays over SSE.
+  - D1 holds the `rooms` table (the events) and the append-only `events` log (game actions, tagged by room). Each room replays its own log whenever it starts.
   - The game rules live in `src/game.js`. They are pure and deterministic, and covered by unit tests.
 
 No app install, Bluetooth or NFC. The camera works through `getUserMedia` and jsQR, which needs HTTPS; production is on HTTPS.
@@ -27,31 +36,37 @@ No app install, Bluetooth or NFC. The camera works through `getUserMedia` and js
 ```sh
 just install
 just dev            # wrangler dev on :8787 with local D1 (.dev.vars: rate limits off, ADMIN_TOKEN=dev)
-just sim 60 2       # in another shell: 60 fake people, ~2 events/s
-open http://localhost:8787/display
+open http://localhost:8787/admin   # log in with "dev", create an event, e.g. URL id "demo"
+just sim demo 60 2  # in another shell: 60 fake people in event "demo", ~2 actions/s
+open http://localhost:8787/e/demo/display
 just test
 ```
 
 To try it on a real phone you need HTTPS, so test against production or a preview deploy.
 
-## Operator page (`/admin`)
+## Operator pages
 
-Log in with `ADMIN_TOKEN`; for this deployment it is stored in `.admin-token`, which is git-ignored. From the page you can:
+Both pages use the same `ADMIN_TOKEN`. For this deployment it is stored in `.admin-token`, which is git-ignored, and the browser remembers it after the first login.
+
+**All events (`/admin`)**: create an event (a name, plus an optional URL id; one is made from the name otherwise), see players, connections and last activity per event, open each event's pages, and archive an event. Archiving hides it from the start page but keeps its data and links working.
+
+**One event (`/e/<event>/admin`)**:
 
 - See live counts: people, connections, screens showing the display, events.
-- **Game settings** (they apply immediately and survive restarts): the event name shown on the screens and phones, whether joining is open, whether connecting is open (turn it off to freeze scores for awards), and whether the big screen shows the join QR.
+- **Game settings** (they apply immediately and survive restarts): the event name shown (it defaults to the name set in `/admin`) on the screens and phones, whether joining is open, whether connecting is open (turn it off to freeze scores for awards), and whether the big screen shows the join QR.
 - **Big screen remote**: show or hide awards, replay the night at a chosen speed, go back to live. Commands reach every open display.
 - **Scoring**: points per connection, bounty bonus, meet-every-colour bonus, number of bounties at once. Each change is written to the event log, so replays match.
 - **People**: search, open profile links, see 4-digit codes, and rename a player (use this to hide an inappropriate name).
-- **Data**: download the event log as JSON (no tokens), or **reset the game** (type `RESET`). Settings are kept; scoring changes are kept if you tick the box.
+- **Data**: download the event's log as JSON (no tokens), or **reset the event** (type `RESET`). This wipes only that event. Settings are kept; scoring changes are kept if you tick the box.
 
 ## Deploy
 
 ```sh
 just deploy         # tests, D1 migrations (remote), wrangler deploy
 just secret ADMIN_TOKEN   # or: npx wrangler secret put ADMIN_TOKEN < .admin-token
-just reset          # wipe the game before an event (asks for ADMIN_TOKEN); /admin does the same
-just backup         # export the D1 event log to data/
+just reset <event>  # wipe one event (asks for ADMIN_TOKEN); /e/<event>/admin does the same
+just labels <event> # open the event's printable join labels
+just backup         # export the whole D1 database to data/
 just tail           # live logs
 ```
 
@@ -62,22 +77,22 @@ just tail           # live logs
 | Setting | Where | |
 |---|---|---|
 | `PUBLIC_URL` | `vars` in `wrangler.jsonc` | Origin used in every QR code and in the OAuth callback URLs |
-| `SHOW_JOIN_QR` | `vars` | Default for the join-QR setting on the big screen (`1`/`0`); change it live in `/admin`. `/display?joinqr=1\|0` overrides it for one screen, and `J` toggles it live |
-| `ADMIN_TOKEN` | secret | Enables `/admin` and `/api/admin/*` |
-| `GITHUB_`, `LINKEDIN_`, `X_` + `CLIENT_ID`/`CLIENT_SECRET` | secrets | Optional "fill in from…" login. A provider's button appears only when both values are set. Register `https://mingling.fewbytes.com/auth/<github\|linkedin\|x>/callback` with the provider |
+| `SHOW_JOIN_QR` | `vars` | Default for each event's join-QR setting on the big screen (`1`/`0`); change it live in the event's admin page. `?joinqr=1\|0` on the display URL overrides it for one screen, and `J` toggles it live |
+| `ADMIN_TOKEN` | secret | Enables both operator pages and all admin APIs |
+| `GITHUB_`, `LINKEDIN_`, `X_` + `CLIENT_ID`/`CLIENT_SECRET` | secrets | Optional "fill in from…" login. A provider's button appears only when both values are set. Register `https://mingling.fewbytes.com/auth/<github\|linkedin\|x>/callback` with the provider. The same callback serves every event: the event travels in the OAuth `state` |
 | `NO_RATELIMIT` | `.dev.vars` | `1` for local dev and the simulator |
 
 `.dev.vars` (git-ignored) overrides these for `wrangler dev`.
 
 **Login** only fills in the form. The access token is used once and discarded, the player can edit everything, and they can untick "Show my profile link and photo". LinkedIn's OpenID login gives a name and photo but no profile URL, so players paste their own link. X needs a developer app with OAuth 2.0 enabled and an API tier that allows `users/me`. Profile links are accepted only from linkedin.com, github.com, x.com and twitter.com, over HTTPS.
 
-**Printed labels**: open `/print?n=12&cols=3`. You can edit the count, the number of columns and the text, then print.
+**Printed labels**: open `/e/<event>/print?n=12&cols=3`. You can edit the count, the number of columns and the text, then print.
 
 ## Display keys
 
 `F` fullscreen · `R` replay (an end-of-night timelapse) · `+`/`-` replay speed · `L` back to live · `A` awards · `S` sound · `J` show/hide the join QR · `H` help
 
-`/display?replay=1&speed=60` starts in replay mode. Idle gaps are shortened to at most 20 s, and by default the whole night plays in about 90 s.
+`/e/<event>/display?replay=1&speed=60` starts in replay mode. Idle gaps are shortened to at most 20 s, and by default the whole night plays in about 90 s.
 
 ## Rules (v1)
 
@@ -90,8 +105,13 @@ just tail           # live logs
 
 ## API
 
+Per-event paths are relative to `/e/<event>`.
+
 | Method | Path | |
 |---|---|---|
+| GET | `/api/rooms` (site-wide) | active events for the picker |
+| GET · POST | `/api/admin/rooms` (site-wide) + bearer `ADMIN_TOKEN` | list all events with counts · create `{name, slug?}` |
+| PATCH | `/api/admin/rooms/<event>` (site-wide) + bearer | `{name?, archived?}` |
 | POST | `/api/join` `{name, team?, topic?, link?, share?, prefill?}` | → `{id, token, code}` |
 | POST | `/api/connect` `{target}` + `Authorization: Bearer <token>` | `target` is a player id or 4-digit code |
 | GET | `/api/me` + bearer | own stats, goals, people met |
@@ -101,13 +121,13 @@ just tail           # live logs
 | GET | `/api/admin/status` · `players` · `export` + bearer `ADMIN_TOKEN` | operator data |
 | POST | `/api/admin/settings` · `rules` · `rename` · `command` · `reset` + bearer | operator actions (reset needs `{confirm:"RESET"}`) |
 
-Stored event: `{t, type: "join"|"connect"|"rules"|"rename", a, b?, attrs?}`, one row per event in D1.
+Stored log entry: `{room, t, type: "join"|"connect"|"rules"|"rename", a, b?, attrs?}`, one row in the D1 `events` table.
 
-Each event is applied in memory in the same step that validates it, so two simultaneous requests can't both pass the duplicate check. It is then written to D1 through a serialized queue. If a write fails, the room reloads from D1 and the request gets a 503.
+Each action is applied in memory in the same step that validates it, so two simultaneous requests can't both pass the duplicate check. It is then written to D1 through a serialized queue. If a write fails, the room reloads from D1 and the request gets a 503.
 
 ## Privacy
 
-The game stores the name, topic and, if the player chooses, a profile link and photo. All of it is in the D1 `events` table. Run `just reset` after the event.
+The game stores the name, topic and, if the player chooses, a profile link and photo. All of it is in the D1 `events` table, tagged with the event it belongs to. Reset an event after it ends (`just reset <event>` or its admin page).
 
 ## Scale
 

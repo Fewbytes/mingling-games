@@ -35,9 +35,11 @@
 <script>
 (async () => {
   const qs = new URLSearchParams(location.search);
+  const BASE = (location.pathname.match(/^\/e\/[a-z0-9-]+/) || [''])[0]; // this event's URL prefix
   let cfg = { baseUrl: location.origin };
-  try { cfg = await (await fetch('/api/config')).json(); } catch {}
-  const url = (qs.get('join') || `${cfg.baseUrl}/`);
+  try { cfg = await (await fetch(`${BASE}/api/config`)).json(); } catch {}
+  const url = (qs.get('join') || `${cfg.baseUrl}${BASE}/`);
+  if (cfg.eventName && !qs.get('sub')) document.title = `${cfg.eventName}: join labels`;
   const el = (id) => document.getElementById(id);
   el('n').value = qs.get('n') || 12;
   el('cols').value = qs.get('cols') || 3;

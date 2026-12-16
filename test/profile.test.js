@@ -62,3 +62,26 @@ test('auth: only configured providers; full code flow with mocked provider', asy
   // state is single-use
   await assert.rejects(auth.callback('github', new URLSearchParams({ code: 'c', state }), 'https://h'), /expired/);
 });
+
+import { validSlug, slugify, roomFromState } from '../src/rooms.js';
+
+test('event slugs: validation, slugify, OAuth state routing', () => {
+  assert.ok(validSlug('devops-tlv-2027'));
+  assert.ok(!validSlug('a'));
+  assert.ok(!validSlug('Bad'));
+  assert.ok(!validSlug('admin'));
+  assert.ok(!validSlug('trailing-'));
+  assert.ok(!validSlug('../x'));
+  assert.equal(slugify('DevOps Days TLV 2027!'), 'devops-days-tlv-2027');
+  assert.equal(slugify('Café  Meetup'), 'cafe-meetup');
+  assert.equal(roomFromState('devops-tlv.abc123'), 'devops-tlv');
+  assert.equal(roomFromState('admin.abc'), null);
+  assert.equal(roomFromState(''), null);
+});
+
+test('auth start embeds the event in state', () => {
+  const auth = new Auth({ GITHUB_CLIENT_ID: 'id', GITHUB_CLIENT_SECRET: 'sec' });
+  const u = new URL(auth.startUrl('github', 'https://h', 'meetup-1'));
+  assert.equal(roomFromState(u.searchParams.get('state')), 'meetup-1');
+  assert.equal(u.searchParams.get('redirect_uri'), 'https://h/auth/github/callback');
+});

@@ -70,11 +70,13 @@ export class Auth {
     for (const m of [this.states, this.prefills]) for (const [k, v] of m) if (v.exp < now) m.delete(k);
   }
 
-  startUrl(provider, baseUrl) {
+  // `room` prefixes the state ("<room>.<random>") so the shared callback URL
+  // can be routed back to the event that started the login.
+  startUrl(provider, baseUrl, room = '') {
     const p = PROVIDERS[provider], c = this.creds[provider];
     if (!p || !c) return null;
     this.sweep();
-    const state = randomBytes(16).toString('base64url');
+    const state = `${room ? `${room}.` : ''}${randomBytes(16).toString('base64url')}`;
     const verifier = randomBytes(32).toString('base64url');
     this.states.set(state, { provider, verifier, exp: Date.now() + TTL_MS });
     const q = new URLSearchParams({

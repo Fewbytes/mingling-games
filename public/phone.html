@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0a0b16">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/icon.svg">
+<link rel="stylesheet" href="/phone.css">
+<title>Mingle</title>
+</head>
+<body>
+
+<!-- Join -->
+<main id="v-join" class="view hidden">
+  <h1 class="logo">mingle<span>graph</span></h1>
+  <div id="event-name" class="event-name"></div>
+  <p class="lead">Meet people. Scan their code. Watch the room light up on the big screen.</p>
+  <div id="pending" class="note hidden"></div>
+  <div id="login" class="login hidden">
+    <div class="login-label">Fill in from <small>(optional)</small></div>
+    <div id="login-buttons" class="login-buttons"></div>
+  </div>
+  <div id="signed-in" class="signed-in hidden">
+    <img id="si-avatar" alt="">
+    <span id="si-text"></span>
+    <button type="button" id="si-clear" class="ghost small" aria-label="Don't use this profile">✕</button>
+  </div>
+  <form id="join-form" autocomplete="off">
+    <label>Your name
+      <input name="name" maxlength="24" required placeholder="First name is fine" autocapitalize="words">
+    </label>
+    <fieldset>
+      <legend>Pick a colour <small>(or we'll balance teams)</small></legend>
+      <div id="colours" class="colours"></div>
+    </fieldset>
+    <label>Talk to me about <small>(optional)</small>
+      <input name="topic" maxlength="40" placeholder="e.g. Rust, climbing, LLM evals">
+    </label>
+    <label>Profile link <small>(optional: LinkedIn, GitHub or X)</small>
+      <input name="link" maxlength="200" inputmode="url" autocapitalize="off" placeholder="linkedin.com/in/you">
+    </label>
+    <label class="check"><input type="checkbox" name="share" checked> Show my profile link and photo to people I meet</label>
+    <button class="big" type="submit">Join the game</button>
+    <p class="fine">We keep what you type here only for tonight's game. Logging in just fills in the form; we don't keep access to your account.</p>
+  </form>
+</main>
+
+<!-- Home -->
+<main id="v-home" class="view hidden">
+  <header class="me">
+    <span class="dot" id="me-dot"></span>
+    <div>
+      <div id="me-name" class="me-name"></div>
+      <div id="me-sub" class="me-sub"></div>
+    </div>
+    <div class="score"><b id="me-score">0</b><small>pts</small></div>
+  </header>
+
+  <section class="card qrcard">
+    <div id="my-qr" class="qr"></div>
+    <div class="code">or tell them your code <b id="my-code"></b></div>
+  </section>
+
+  <div class="actions">
+    <button id="btn-scan" class="big">Scan someone</button>
+    <button id="btn-code" class="big ghost">Enter code</button>
+  </div>
+
+  <section class="card" id="bounty-card">
+    <h2>★ Bounties <small>+2 each</small></h2>
+    <ul id="bounty-list" class="people"></ul>
+    <p id="you-bounty" class="note hidden">You're a bounty! Anyone who meets you gets bonus points, so go say hi to someone.</p>
+  </section>
+
+  <section class="card">
+    <h2>Meet every colour <small id="rainbow-pts">+5</small></h2>
+    <div id="colour-goal" class="colour-goal"></div>
+  </section>
+
+  <section class="card">
+    <h2>People you met <small id="met-count"></small></h2>
+    <ul id="met-list" class="people"></ul>
+  </section>
+
+  <p class="fine"><a href="#" id="leave">Leave the game on this phone</a></p>
+</main>
+
+<!-- Scanner -->
+<div id="v-scan" class="overlay hidden">
+  <video id="video" playsinline muted></video>
+  <div class="reticle"></div>
+  <p class="scan-hint">Point at their QR code</p>
+  <div class="scan-actions">
+    <button id="scan-code" class="ghost">Enter code</button>
+    <button id="scan-close">Close</button>
+  </div>
+</div>
+
+<!-- Code entry -->
+<div id="v-code" class="overlay sheet hidden">
+  <form id="code-form" class="card">
+    <h2>Enter their 4-digit code</h2>
+    <p class="note hidden" id="code-why"></p>
+    <input id="code-input" inputmode="numeric" pattern="\d{4}" maxlength="4" autocomplete="off" placeholder="0000">
+    <div class="actions">
+      <button type="button" id="code-cancel" class="ghost">Cancel</button>
+      <button type="submit">Connect</button>
+    </div>
+  </form>
+</div>
+
+<div id="toast" class="toast hidden"></div>
+<div id="burst" class="burst"></div>
+
+<script src="/vendor/qrcode.js"></script>
+<script src="/vendor/jsQR.js"></script>
+<script src="/phone.js"></script>
+</body>
+</html>

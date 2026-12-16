@@ -7,6 +7,7 @@
   const canvas = $('#graph');
   const ctx = canvas.getContext('2d');
   const params = new URLSearchParams(location.search);
+  const BASE = (location.pathname.match(/^\/e\/[a-z0-9-]+/) || [''])[0]; // this event's URL prefix
   const SIDEBAR = 340;
 
   // ---------- graph state ----------
@@ -230,8 +231,8 @@
   // ?joinqr=0|1 override it for this screen.
   async function renderJoinQr() {
     let cfg = { baseUrl: location.origin, showJoinQr: true };
-    try { cfg = await (await fetch('/api/config')).json(); } catch { /* defaults */ }
-    const url = params.get('join') || `${cfg.baseUrl}/`;
+    try { cfg = await (await fetch(`${BASE}/api/config`)).json(); } catch { /* defaults */ }
+    const url = params.get('join') || `${cfg.baseUrl}${BASE}/`;
     const show = params.has('joinqr') ? params.get('joinqr') !== '0' : cfg.showJoinQr;
     $('#joinbox').classList.toggle('hidden', !show);
     applyConfig({ eventName: cfg.eventName });
@@ -264,7 +265,7 @@
     cmdEs = null;
     setMode('');
     es?.close();
-    es = new EventSource('/events');
+    es = new EventSource(`${BASE}/events`);
     es.addEventListener('snapshot', (m) => applySnapshot(JSON.parse(m.data)));
     es.addEventListener('stats', (m) => { awards = JSON.parse(m.data).awards; });
     es.addEventListener('command', (m) => onCommand(JSON.parse(m.data)));
@@ -283,7 +284,7 @@
   let cmdEs = null;
   function listenForCommands() {
     cmdEs?.close();
-    cmdEs = new EventSource('/events');
+    cmdEs = new EventSource(`${BASE}/events`);
     cmdEs.addEventListener('command', (m) => onCommand(JSON.parse(m.data)));
     cmdEs.addEventListener('config', (m) => applyConfig(JSON.parse(m.data)));
   }
@@ -293,7 +294,7 @@
     es = null;
     listenForCommands();
     $('#conn').classList.add('hidden');
-    const res = await fetch('/api/log');
+    const res = await fetch(`${BASE}/api/log`);
     const { teams: ts, events } = await res.json();
     teams = new Map(ts.map((t) => [t.id, t]));
     reset();
@@ -304,7 +305,7 @@
     });
     const total = vt || 1;
     replay = { sched, i: 0, clock: -1500, speed: speed ?? Math.max(1, total / 90000), total, done: false };
-    try { awards = (await (await fetch('/api/state')).json()).stats.awards; } catch { /* awards stay as they were */ }
+    try { awards = (await (await fetch(`${BASE}/api/state`)).json()).stats.awards; } catch { /* awards stay as they were */ }
     setMode();
   }
   function stopReplay() { replay = null; }

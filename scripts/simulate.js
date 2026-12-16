@@ -3,12 +3,12 @@
 // them meet each other with a mild bias toward their own colour and toward
 // popular people, like a real room. Local dev (.dev.vars) has rate limits off.
 //
-//   node scripts/simulate.js --n 60 --rate 1.5 --url http://localhost:8787
+//   node scripts/simulate.js --n 60 --rate 1.5 --url http://localhost:8787/e/<event>
 import { parseArgs } from 'node:util';
 
 const { values: opt } = parseArgs({
   options: {
-    url: { type: 'string', default: 'http://localhost:8787' },
+    url: { type: 'string', default: 'http://localhost:8787/e/demo' }, // an event's base URL
     n: { type: 'string', default: '50' },
     rate: { type: 'string', default: '1' }, // events per second
     joinSpread: { type: 'string', default: '0.4' }, // share of the run spent on joins

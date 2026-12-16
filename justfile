@@ -13,9 +13,9 @@ install:
 dev: migrate-local
     npx wrangler dev --port 8787
 
-# Feed fake attendees into a server (default: local dev)
-sim n="50" rate="1.5" url="http://localhost:8787":
-    node scripts/simulate.js --n {{n}} --rate {{rate}} --url {{url}}
+# Feed fake attendees into an event (create it first at /admin; default: local dev)
+sim event n="50" rate="1.5" host="http://localhost:8787":
+    node scripts/simulate.js --n {{n}} --rate {{rate}} --url {{host}}/e/{{event}}
 
 # Apply D1 migrations locally
 migrate-local:
@@ -37,21 +37,21 @@ tail:
 secret name:
     npx wrangler secret put {{name}}
 
-# Start a new game: delete every player and connection (asks for ADMIN_TOKEN)
-reset url="https://mingling.fewbytes.com":
+# Wipe one event's players and connections (asks for ADMIN_TOKEN); /e/<event>/admin does the same
+reset event host="https://mingling.fewbytes.com":
     #!/usr/bin/env bash
     set -euo pipefail
     read -rsp "ADMIN_TOKEN: " tok; echo
-    curl -fsS -X POST "{{url}}/api/admin/reset" -H "authorization: Bearer $tok"; echo
+    curl -fsS -X POST "{{host}}/e/{{event}}/api/admin/reset" -H "authorization: Bearer $tok" -d '{"confirm":"RESET"}'; echo
 
 # Back up the production event log to data/
 backup:
     mkdir -p data
     npx wrangler d1 export {{db}} --remote --output data/backup-$(date +%Y%m%d-%H%M%S).sql
 
-# Printable join-QR labels
-labels n="12" url="https://mingling.fewbytes.com":
-    open "{{url}}/print?n={{n}}"
+# Printable join-QR labels for an event
+labels event n="12" host="https://mingling.fewbytes.com":
+    open "{{host}}/e/{{event}}/print?n={{n}}"
 
 # Run tests
 test:

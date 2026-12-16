@@ -7,17 +7,18 @@
 
   "build": { "command": "node scripts/build.js", "watch_dir": ["src", "public"] },
 
-  // public/ + vendored browser libs. /display, /print, / are plain assets;
-  // only the dynamic paths below reach the Worker.
+  // public/ + vendored browser libs. / (event picker) and /admin (all events)
+  // are plain assets. Each event lives under /e/<slug>/ and is routed by the
+  // Worker; the per-event pages are blocked at their bare paths.
   "assets": {
     "directory": "./dist",
     "binding": "ASSETS",
     "html_handling": "auto-trailing-slash",
     "not_found_handling": "404-page",
-    "run_worker_first": ["/api/*", "/auth/*", "/events", "/c/*"]
+    "run_worker_first": ["/api/*", "/auth/*", "/e/*", "/c/*", "/display*", "/phone*", "/print*", "/event-admin*"]
   },
 
-  // One Durable Object instance ("main") owns the live game.
+  // One Durable Object per event (named by its slug) owns that event's live game.
   "durable_objects": {
     "bindings": [{ "name": "ROOM", "class_name": "GameRoom" }]
   },
