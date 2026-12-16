@@ -17,11 +17,11 @@ Production: **https://mingling.fewbytes.com**. It runs many events side by side,
 
 <img src="docs/phone.png" alt="Phone view: personal QR code, score, bounties and colour goal" width="300" align="right">
 
-**Big screen** (above): the graph, the leaderboard, ★ bounties, colour totals, a ticker of new connections, and a QR code to join. **Phone** (right): your QR code and 4-digit fallback code, scanning, your score and rank, bounties, the meet-every-colour goal, and the people you've met.
+**Big screen** (above): the graph, the leaderboard, ★ bounties, colour totals, a ticker of new connections, and a QR code to join. **Phone** (right): your rotating QR code and number code, scanning, your score and rank, bounties, the meet-every-colour goal, and the people you've met.
 
 <br clear="right">
 
-- **Phone** (`/e/<event>/`): a phone keeps a separate player for each event. Join with a name, a colour, and optionally a topic and a profile link. It can also fill the form from GitHub, LinkedIn or X. It shows your QR code and a 4-digit fallback code, and lets you scan other people. It also shows your score, rank, bounties, the "meet every colour" goal and the people you've met.
+- **Phone** (`/e/<event>/`): a phone keeps a separate player for each event. Join with a name, a colour, and optionally a topic and a profile link. It can also fill the form from GitHub, LinkedIn or X. It shows your rotating QR code and a number code, and lets you scan other people. It also shows your score, rank, bounties, the "meet every colour" goal and the people you've met.
 - **Display** (`/e/<event>/display`): force-directed graph (d3-force on Canvas 2D) with glow, edge pulses, fading labels, camera drift and zoom-to-fit. It also has a ticker, a leaderboard, bounties, colour totals, a QR code people can scan to join, replay mode and awards.
 - **Backend** (Cloudflare):
   - A Worker (`src/worker.js`) in front of static assets. It looks up the event in D1 (`src/rooms.js`) and routes `/e/<event>/…` to that event's Durable Object.
@@ -47,6 +47,8 @@ To try it on a real phone you need HTTPS, so test against production or a previe
 
 ## Operator pages
 
+**New to running an event? Read the [operator guide](docs/operator-guide.md)**: step by step from creating an event to badges, sponsor staff links and cleanup.
+
 Both pages use the same `ADMIN_TOKEN`. For this deployment it is stored in `.admin-token`, which is git-ignored, and the browser remembers it after the first login.
 
 **All events (`/admin`)**: create an event (a name, plus an optional URL id; one is made from the name otherwise), see players, connections and last activity per event, open each event's pages, and archive an event. Archiving hides it from the start page but keeps its data and links working.
@@ -57,7 +59,7 @@ Both pages use the same `ADMIN_TOKEN`. For this deployment it is stored in `.adm
 - **Game settings** (they apply immediately and survive restarts): the event name shown (it defaults to the name set in `/admin`) on the screens and phones, whether joining is open, whether connecting is open (turn it off to freeze scores for awards), and whether the big screen shows the join QR.
 - **Big screen remote**: show or hide awards, replay the night at a chosen speed, go back to live. Commands reach every open display.
 - **Scoring**: points per connection, bounty bonus, meet-every-colour bonus, number of bounties at once. Each change is written to the event log, so replays match.
-- **People**: search, open profile links, see 4-digit codes, and rename a player (use this to hide an inappropriate name).
+- **People**: search, open profile links, see their current number codes, give or take back role badges, and rename a player (use this to hide an inappropriate name).
 - **Data**: download the event's log as JSON (no tokens), or **reset the event** (type `RESET`). This wipes only that event. Settings are kept; scoring changes are kept if you tick the box.
 
 ## Deploy
@@ -120,9 +122,17 @@ Everyone is dealt 3 badges (shown big under their QR code) and hunts 2 others, a
 
 Themes are made of packs: emoji, open-source classics, programming languages, databases, cloud native, hobbies (brand icons from [Simple Icons](https://simpleicons.org), CC0; the trademarks belong to their owners). The operator can mark badges rare and add custom badges (e.g. 🎤 Speaker) and custom sets. Every random choice (deals, new targets, fresh badges) is made by the server and stored in the event, so replays and restarts rebuild exactly the same state.
 
+### Sponsors, speakers and organizers (role badges)
+
+In the Badges card, give a custom badge a role (sponsor, speaker or organizer). Role badges are never dealt at random: only people you assign hold them, and visitors who scan a holder **collect a copy** (the holder keeps it, the visitor can't pass it on). Visitors get the receive points; holders get none, so staff don't top the leaderboard. Role badges come up as hunting targets twice as often, which sends people to booths and speakers.
+
+To assign one:
+- **Staff link**: the Badges card shows a link and QR code per role badge (print them as staff cards). Booth staff, or a booth tablet that joins as "Acme booth", open it on their phone and join; they get the badge. The link is an HMAC of `ADMIN_TOKEN`, the event and the badge, so changing `ADMIN_TOKEN` invalidates printed staff cards.
+- **People list**: give or take back a role badge for anyone already playing.
+
 ### Rotating codes
 
-Personal QR codes carry a token that changes every 30 s, and the 4-digit fallback code changes every 60 s (`public/rotate.js`, an HMAC of the player's secret token, computed on the phone). The server accepts the current and previous window, so a photo of someone's code shared in a chat stops working within a minute or two. Someone who opens a QR with their camera app and then has to join first gets a 5-minute grace.
+Personal QR codes carry a token that changes every 30 s, and the fallback number code changes every 60 s (`public/rotate.js`, an HMAC of the player's secret token, computed on the phone). The server accepts the current and previous window, so a photo of someone's code shared in a chat stops working within a minute or two. Codes grow with the event so a typed code rarely matches two people (about 1% or less): 4 digits below 60 players, 5 from 60, 6 from 600 (`codeDigits` in `public/rotate.js`). Phones get the current length from `/api/me` and `/api/config`; the server matches a typed 4–6 digit code against codes of that length, so a code shown just before the switch still works. Someone who opens a QR with their camera app and then has to join first gets a 5-minute grace.
 
 ## API
 
@@ -134,15 +144,17 @@ Per-event paths are relative to `/e/<event>`.
 | GET · POST | `/api/admin/rooms` (site-wide) + bearer `ADMIN_TOKEN` | list all events with counts · create `{name, slug?}` |
 | PATCH | `/api/admin/rooms/<event>` (site-wide) + bearer | `{name?, archived?}` |
 | POST | `/api/join` `{name, team?, topic?, link?, share?, prefill?}` | → `{id, token, code}` |
-| POST | `/api/connect` `{target}` + `Authorization: Bearer <token>` | `target` is a rotating QR target `<id>.<token>` or the current 4-digit code; the reply includes the trade, if any |
+| POST | `/api/connect` `{target}` + `Authorization: Bearer <token>` | `target` is a rotating QR target `<id>.<token>` or the current 4–6 digit code; the reply includes the trade, if any |
 | POST | `/api/swap` `{badge}` + bearer | swap a hunted badge (badge mode) |
+| POST | `/api/claim` `{claim}` + bearer | claim a role badge from a staff link (`?claim=<badge>.<key>`) |
 | GET | `/api/me` + bearer | own stats, goals, people met |
 | GET | `/api/config` | base URL, whether the join QR shows, enabled login providers |
 | GET | `/api/state` · `/api/log` | snapshot + stats · public event log (for replay; no tokens) |
 | GET | `/events` | SSE: `snapshot`, `stats`, `config`, `join`, `connect`, `trade`, `swap`, `badges`, `rules`, `rename`, `command` |
 | GET | `/api/admin/status` · `players` · `export` + bearer `ADMIN_TOKEN` | operator data |
 | POST | `/api/admin/settings` · `rules` · `rename` · `command` · `reset` + bearer | operator actions (reset needs `{confirm:"RESET"}`) |
-| POST | `/api/admin/badges` `{enabled, packs, custom, rare, sets}` + bearer | badge mode on/off and its theme (kept across resets) |
+| POST | `/api/admin/badges` `{enabled, packs, custom: [{label, icon, role?}], rare, sets}` + bearer | badge mode on/off and its theme (kept across resets) |
+| POST | `/api/admin/assign` `{id, badge, on}` + bearer | give or take back a role badge |
 
 Stored log entry: `{room, t, type: "join"|"connect"|"trade"|"swap"|"badges"|"rules"|"rename", a, b?, attrs?}`, one row in the D1 `events` table.
 

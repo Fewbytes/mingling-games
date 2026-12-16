@@ -157,3 +157,35 @@ test('replaying the raw log rebuilds identical badge state', () => {
   assert.deepEqual(dump(g2), dump(g));
   assert.equal(g2.trades.size, g.trades.size);
 });
+
+test('role badges: assigned only, copied on trade, receiver only scores, not re-givable', () => {
+  const cat = { ...CATALOG, badges: [...CATALOG.badges, { id: 'custom.acme', label: 'Acme', icon: '🏢', rare: false, role: 'sponsor' }] };
+  const g = new Game();
+  const commit = (ev) => g.apply(ev);
+  commit(g.newBadgesEvent(cat, 0));
+  const ps = [];
+  for (let i = 0; i < 4; i++) { const ev = g.newJoinEvent({ name: `P${i}` }, i + 1); commit(ev); ps.push({ id: ev.a, token: ev.attrs.token }); }
+  const P = (i) => g.players.get(ps[i].id);
+  for (const p of g.players.values()) assert.ok(!p.holds.has('custom.acme'), 'never dealt');
+  assert.throws(() => g.newAssignEvent(ps[0].id, 't.a', true, 10), (e) => e.code === 'bad_badge');
+  commit(g.newAssignEvent(ps[0].id, 'custom.acme', true, 10));
+  assert.deepEqual(g.publicPlayer(P(0)).roles.map((r) => r.role), ['sponsor']);
+  // two visitors collect it; staff keeps it and scores nothing
+  for (const i of [1, 2]) {
+    P(i).wants = ['custom.acme'];
+    const out = commit(g.newConnectEvent(ps[i].token, ps[0].id, 20 + i));
+    assert.equal(out.trade.badge, 'custom.acme');
+    assert.equal(out.trade.role, 'sponsor');
+    assert.equal(out.trade.gift, null);
+    assert.equal(out.pts[P(0).id], 1, 'staff: connection point only');
+    assert.equal(out.pts[P(i).id], 1 + 3);
+    assert.ok(P(0).holds.has('custom.acme'));
+    assert.ok(!P(i).holds.has('custom.acme') && P(i).collected.has('custom.acme'));
+  }
+  // a collector can't pass it on, and never hunts it again
+  P(3).wants = ['custom.acme'];
+  assert.equal(g.planTrade(P(3), P(1), 30), null);
+  assert.ok(!g.chooseWants(P(1), 10, 30).includes('custom.acme'));
+  commit(g.newAssignEvent(ps[0].id, 'custom.acme', false, 40));
+  assert.equal(g.publicPlayer(P(0)).roles, undefined);
+});

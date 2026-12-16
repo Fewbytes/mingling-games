@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   QR_PERIOD_MS, CODE_PERIOD_MS, QR_TARGET_RE, windowOf, qrToken, rotatingCode, verifyQr, verifyCode, qrTarget,
+  codeDigits,
 } from '../public/rotate.js';
 
 const SECRET = 'tok_abcdefghijklmnopqrstuvwx';
@@ -38,6 +39,44 @@ test('rotatingCode: 4 digits in 1000..9999, deterministic, varies', async () => 
   assert.ok(codes.size >= 18);
   // QR and code derivations are domain-separated.
   assert.notEqual(await rotatingCode(SECRET, ID, 5), await rotatingCode(SECRET, ID, 6));
+});
+
+test('rotatingCode: 5 and 6 digits stay in range, deterministic, default is 4', async () => {
+  for (const [d, re, lo, hi] of [[4, /^[1-9]\d{3}$/, 1000, 9999], [5, /^[1-9]\d{4}$/, 10000, 99999], [6, /^[1-9]\d{5}$/, 100000, 999999]]) {
+    const seen = new Set();
+    for (let w = 0; w < 200; w++) {
+      const c = await rotatingCode(SECRET, ID, w, d);
+      assert.match(c, re);
+      assert.ok(Number(c) >= lo && Number(c) <= hi);
+      assert.equal(await rotatingCode(SECRET, ID, w, d), c);
+      seen.add(c);
+    }
+    assert.ok(seen.size > 190, `${d}-digit codes should spread out, got ${seen.size}`);
+  }
+  assert.equal(await rotatingCode(SECRET, ID, 42), await rotatingCode(SECRET, ID, 42, 4));
+  // Out-of-range lengths are clamped to 4..6.
+  assert.match(await rotatingCode(SECRET, ID, 42, 2), /^\d{4}$/);
+  assert.match(await rotatingCode(SECRET, ID, 42, 9), /^\d{6}$/);
+});
+
+test('codeDigits: 4 below 60 players, 5 from 60, 6 from 600', () => {
+  assert.equal(codeDigits(0), 4);
+  assert.equal(codeDigits(59), 4);
+  assert.equal(codeDigits(60), 5);
+  assert.equal(codeDigits(599), 5);
+  assert.equal(codeDigits(600), 6);
+  assert.equal(codeDigits(5000), 6);
+  // Ambiguity (current + previous window) stays around 1-2% at each threshold.
+  for (const n of [59, 599, 1500]) {
+    const d = codeDigits(n);
+    assert.ok((2 * n) / (9 * 10 ** (d - 1)) <= 0.015, `n=${n}`);
+  }
+});
+
+test('verifyCode: matches codes of the typed length', async () => {
+  const t = 700 * CODE_PERIOD_MS + 5;
+  const w = windowOf(t, CODE_PERIOD_MS);
+  for (const d of [4, 5, 6]) assert.ok(await verifyCode(SECRET, ID, await rotatingCode(SECRET, ID, w, d), t));
 });
 
 test('verifyQr: current and previous window only', async () => {

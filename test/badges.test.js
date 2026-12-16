@@ -115,3 +115,10 @@ test('fewer than 6 badges throws', () => {
   assert.throws(() => buildCatalog({ packs: [], custom: [{ label: 'a' }, { label: 'b' }] }), /No badges/);
   assert.equal(buildCatalog({ packs: [], custom: 'abcdef'.split('').map((label) => ({ label })) }).badges.length, 6);
 });
+
+test('custom role badges keep a valid role only', async () => {
+  const { buildCatalog: bc } = await import('../src/badges.js');
+  const c = bc({ packs: ['emoji'], custom: [{ label: 'Acme', icon: '🏢', role: 'sponsor' }, { label: 'Bad', icon: '⭐', role: 'admin' }] });
+  assert.equal(c.badges.find((b) => b.id === 'custom.acme').role, 'sponsor');
+  assert.equal('role' in c.badges.find((b) => b.id === 'custom.bad'), false);
+});

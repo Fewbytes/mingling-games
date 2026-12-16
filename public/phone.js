@@ -11,6 +11,7 @@ import { QR_PERIOD_MS, CODE_PERIOD_MS, windowOf, qrToken, rotatingCode } from '/
   // One player per event: someone at two meetups gets two separate players.
   const STORE = `mingle.player:${ROOM}`;
   const PENDING = `mingle.pending:${ROOM}`;
+  const CLAIM = `mingle.claim:${ROOM}`; // staff link (?claim=) waiting for a join
   const TEAMS = [ // mirrors server/game.js TEAMS
     { id: 'red', label: 'Red', color: '#ff5b6e' },
     { id: 'amber', label: 'Amber', color: '#ffb547' },
@@ -25,6 +26,7 @@ import { QR_PERIOD_MS, CODE_PERIOD_MS, windowOf, qrToken, rotatingCode } from '/
   let pendingTarget = sessionStorage.getItem(PENDING); // survives the OAuth round trip
   let prefillId = null;
   let config = { baseUrl: location.origin, providers: [] };
+  let build = null, reloadWanted = false; // deployed version this page loaded under
   let skew = 0; // server clock minus ours, so QR/code windows match the server's
   const now = () => Date.now() + skew;
 
@@ -123,9 +125,11 @@ import { QR_PERIOD_MS, CODE_PERIOD_MS, windowOf, qrToken, rotatingCode } from '/
       qr.make();
       $('#my-qr').innerHTML = qr.createSvgTag({ cellSize: 6, margin: 0, scalable: true });
     }
-    if (shown.code !== cw) {
-      shown.code = cw;
-      const code = await rotatingCode(who.token, who.id, cw);
+    // Code length grows with the event; /api/me (polled) has the current one.
+    const digits = state?.codeDigits ?? config.codeDigits ?? 4;
+    if (shown.code !== `${cw}:${digits}`) {
+      shown.code = `${cw}:${digits}`;
+      const code = await rotatingCode(who.token, who.id, cw, digits);
       if (me === who) $('#my-code').textContent = code;
     }
     const left = 1 - (t % CODE_PERIOD_MS) / CODE_PERIOD_MS;
@@ -136,6 +140,7 @@ import { QR_PERIOD_MS, CODE_PERIOD_MS, windowOf, qrToken, rotatingCode } from '/
   function render(s) {
     const prev = state;
     state = s;
+    noteBuild(s.build);
     document.documentElement.style.setProperty('--me', teamColor(s.team));
     $('#me-name').textContent = s.name;
     $('#me-sub').textContent = `#${s.rank} of ${s.of}${s.topic ? ` · ${s.topic}` : ''}`;
@@ -186,19 +191,39 @@ import { QR_PERIOD_MS, CODE_PERIOD_MS, windowOf, qrToken, rotatingCode } from '/
     if (!on) { badgeKey = ''; return; }
     if (prev?.holds && s.given > (prev.given ?? 0)) noticeGiven(prev, s);
     // Rebuild only when something changed, so "new badge" pops play once.
-    const key = JSON.stringify([s.holds, s.wants, s.sets]);
+    const key = JSON.stringify([s.holds, s.wants, s.sets, s.collected]);
     if (key === badgeKey) return tickSwap();
     badgeKey = key;
 
     const had = new Set(prev?.holds?.map((b) => b.id) ?? []);
     $('#have-list').replaceChildren(...s.holds.map((b) => {
       const f = document.createElement('figure');
-      if (prev?.holds && !had.has(b.id)) f.className = 'new';
+      if (prev?.holds && !had.has(b.id)) f.classList.add('new');
       const cap = document.createElement('figcaption');
       cap.textContent = b.label;
-      f.append(badgeEl(b), cap);
+      const el = badgeEl(b);
+      if (b.role) {
+        f.classList.add('role');
+        const tag = document.createElement('span');
+        tag.className = 'role-tag';
+        tag.textContent = b.role.toUpperCase();
+        const inf = document.createElement('span');
+        inf.className = 'inf';
+        inf.textContent = '∞';
+        inf.title = 'Never runs out: visitors collect a copy';
+        el.append(tag, inf);
+      }
+      f.append(el, cap);
       return f;
     }));
+    const roles = s.holds.filter((b) => b.role);
+    $('#role-note').classList.toggle('hidden', !roles.length);
+    $('#role-note').textContent = roles.length
+      ? `Visitors collect a copy of your ${roles.map((b) => b.label).join(' / ')} badge${roles.length > 1 ? 's' : ''}. You keep ${roles.length > 1 ? 'them' : 'it'}.`
+      : '';
+    const coll = s.collected ?? [];
+    $('#collected').classList.toggle('hidden', !coll.length);
+    $('#collected-list').replaceChildren(...coll.map((b) => badgeEl(b, 'sm')));
 
     $('#hunt-list').replaceChildren(...s.wants.map((b) => {
       const li = document.createElement('li');
@@ -294,8 +319,11 @@ import { QR_PERIOD_MS, CODE_PERIOD_MS, windowOf, qrToken, rotatingCode } from '/
   function showTrade(r) {
     const tr = r.trade, info = tr.info ?? { id: tr.badge, label: tr.badge, icon: '' };
     $('#trade-icon').replaceChildren(badgeEl({ ...info, rare: info.rare || tr.rare }));
-    $('#trade-title').textContent = `You got ${info.label} from ${r.with.name}! +${r.pts}`;
+    $('#trade-title').textContent = tr.role
+      ? `You collected ${info.label}! +${r.pts}`
+      : `You got ${info.label} from ${r.with.name}! +${r.pts}`;
     const extra = [];
+    if (tr.role) extra.push(`From ${r.with.name}`);
     if (tr.rare) extra.push('Rare badge ×2');
     for (const id of tr.sets ?? []) extra.push(`Set ${state?.sets?.find((x) => x.id === id)?.label ?? id} complete!`);
     if (r.met) extra.push('New connection');
@@ -306,7 +334,43 @@ import { QR_PERIOD_MS, CODE_PERIOD_MS, windowOf, qrToken, rotatingCode } from '/
     clearTimeout(tradeTimer);
     tradeTimer = setTimeout(closeTrade, 7000);
   }
-  function closeTrade() { clearTimeout(tradeTimer); $('#v-trade').classList.add('hidden'); }
+  function closeTrade() { clearTimeout(tradeTimer); $('#v-trade').classList.add('hidden'); maybeReload(); }
+
+  // ---------- staff links (?claim=<badge>.<key>): this phone holds a role badge ----------
+  const ROLE_TITLE = { sponsor: (l) => `You're ${l} booth staff!`, speaker: (l) => `You're a speaker: ${l}!`, organizer: (l) => `You're an organizer: ${l}!` };
+  async function claimPending() {
+    const claim = localStorage.getItem(CLAIM);
+    if (!claim || !me) return;
+    try {
+      const s = await api('/api/claim', { claim });
+      localStorage.removeItem(CLAIM);
+      render(s);
+      const b = s.claimed;
+      if (!b) return;
+      $('#trade-icon').replaceChildren(badgeEl(b));
+      $('#trade-title').textContent = (ROLE_TITLE[b.role] ?? ((l) => `You hold the ${l} badge!`))(b.label);
+      $('#trade-extra').textContent = `Visitors hunting ${badgeText(b)} will scan you. They collect a copy; you keep it.`;
+      $('#v-trade').classList.remove('hidden');
+      clearTimeout(tradeTimer);
+      burst(['#ffd166', '#ffffff', teamColor(s.team)]);
+    } catch (err) {
+      if (err.status >= 400 && err.status < 500 && err.status !== 429) localStorage.removeItem(CLAIM);
+      toast(err.code === 'bad_claim' ? 'That staff link is not valid for this event. Ask the organizers for a new one.' : err.message, 'bad');
+    }
+  }
+
+  // ---------- new deploy: reload once nothing is in progress ----------
+  function noteBuild(b) {
+    if (!b) return;
+    if (!build) build = b;
+    else if (b !== build) { reloadWanted = true; maybeReload(); }
+  }
+  function maybeReload() {
+    if (!reloadWanted) return;
+    const open = (id) => !$(id).classList.contains('hidden');
+    if (open('#v-scan') || open('#v-code') || open('#v-join') || open('#v-trade') || scanning) return;
+    location.reload();
+  }
 
   function person(p) {
     const li = document.createElement('li');
@@ -407,14 +471,14 @@ import { QR_PERIOD_MS, CODE_PERIOD_MS, windowOf, qrToken, rotatingCode } from '/
 
   async function openScanner() {
     if (!navigator.mediaDevices?.getUserMedia || !window.isSecureContext) {
-      return openCode('The camera needs HTTPS and a supported browser. Use their 4-digit code instead.');
+      return openCode('The camera needs HTTPS and a supported browser. Use their number code instead.');
     }
     try {
       stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 1280 } }, audio: false });
     } catch (err) {
       return openCode(err.name === 'NotAllowedError'
-        ? 'Camera permission was denied. Use their 4-digit code, or allow the camera in your browser settings.'
-        : 'Could not open the camera. Use their 4-digit code instead.');
+        ? 'Camera permission was denied. Use their number code, or allow the camera in your browser settings.'
+        : 'Could not open the camera. Use their number code instead.');
     }
     $('#v-scan').classList.remove('hidden');
     video.srcObject = stream;
@@ -430,6 +494,7 @@ import { QR_PERIOD_MS, CODE_PERIOD_MS, windowOf, qrToken, rotatingCode } from '/
     stream = null;
     video.srcObject = null;
     $('#v-scan').classList.add('hidden');
+    setTimeout(maybeReload, 0);
   }
 
   let lastScanAt = 0;
@@ -479,7 +544,7 @@ import { QR_PERIOD_MS, CODE_PERIOD_MS, windowOf, qrToken, rotatingCode } from '/
     $('#v-code').classList.remove('hidden');
     setTimeout(() => $('#code-input').focus(), 50);
   }
-  const closeCode = () => $('#v-code').classList.add('hidden');
+  const closeCode = () => { $('#v-code').classList.add('hidden'); maybeReload(); };
 
   // ---------- wiring ----------
   $('#join-form').addEventListener('submit', async (e) => {
@@ -498,6 +563,7 @@ import { QR_PERIOD_MS, CODE_PERIOD_MS, windowOf, qrToken, rotatingCode } from '/
       sessionStorage.removeItem(PENDING);
       save(r);
       showHome();
+      await claimPending();
       if (pendingTarget) { await connect(pendingTarget); pendingTarget = null; }
     } catch (err) {
       toast(err.message, 'bad');
@@ -516,11 +582,11 @@ import { QR_PERIOD_MS, CODE_PERIOD_MS, windowOf, qrToken, rotatingCode } from '/
   $('#scan-close').addEventListener('click', closeScanner);
   $('#scan-code').addEventListener('click', () => openCode());
   $('#code-cancel').addEventListener('click', closeCode);
-  $('#code-input').addEventListener('input', (e) => { e.target.value = e.target.value.replace(/\D/g, '').slice(0, 4); });
+  $('#code-input').addEventListener('input', (e) => { e.target.value = e.target.value.replace(/\D/g, '').slice(0, 6); });
   $('#code-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     const code = $('#code-input').value;
-    if (!/^\d{4}$/.test(code)) return toast('Codes are 4 digits', 'bad');
+    if (!/^\d{4,6}$/.test(code)) return toast('Codes are 4 to 6 digits', 'bad');
     if (await connect(code)) closeCode();
   });
   $('#trade-ok').addEventListener('click', closeTrade);
@@ -539,21 +605,29 @@ import { QR_PERIOD_MS, CODE_PERIOD_MS, windowOf, qrToken, rotatingCode } from '/
       const t0 = Date.now();
       config = await (await fetch(`${BASE}/api/config`)).json();
       if (config.serverTime) skew = config.serverTime - (t0 + Date.now()) / 2;
+      if (config.build) build = config.build;
     } catch { /* defaults */ }
     $('#event-name').textContent = config.eventName || '';
     const qs = new URLSearchParams(location.search);
     // /c/<id>.<token> means someone's QR was opened with the phone's own camera app.
     const m = location.pathname.slice(BASE.length).match(C_PATH);
     if (m) pendingTarget = m[1];
-    if (m || qs.has('prefill') || qs.has('authError')) history.replaceState(null, '', `${BASE}/`);
+    if (qs.get('claim')) localStorage.setItem(CLAIM, qs.get('claim'));
+    if (m || qs.has('prefill') || qs.has('authError') || qs.has('claim')) history.replaceState(null, '', `${BASE}/`);
     if (me) {
       sessionStorage.removeItem(PENDING);
       showHome();
+      claimPending();
       if (pendingTarget) { connect(pendingTarget); pendingTarget = null; }
       return;
     }
     showJoin();
     showPending();
+    if (localStorage.getItem(CLAIM)) {
+      const el = $('#pending');
+      el.textContent = 'Staff link opened: join and this phone will hold your booth / role badge.';
+      el.classList.remove('hidden');
+    }
     if (qs.get('authError')) toast(qs.get('authError'), 'bad');
     if (qs.get('prefill')) applyPrefill(qs.get('prefill'));
   })();

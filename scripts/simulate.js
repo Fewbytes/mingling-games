@@ -60,7 +60,9 @@ const key = (a, b) => (a < b ? `${a}|${b}` : `${b}|${a}`);
 // What the room "knows": badge -> ids of people seen holding it. Only updated
 // from views we fetched, so it goes stale between a holder's own actions.
 const holdersOf = new Map();
-const stats = { trades: 0, rare: 0, sets: 0, swaps: 0, hunts: 0, huntMiss: 0, rejects: {} };
+const stats = { trades: 0, rare: 0, sets: 0, swaps: 0, hunts: 0, huntMiss: 0, rejects: {}, codes: {} };
+// Current length of personal codes, from the latest /api/me (grows with the event).
+let codeDigits = 4;
 const reject = (r) => {
   const code = r.body?.error ?? `http_${r.status}`;
   stats.rejects[code] = (stats.rejects[code] ?? 0) + 1;
@@ -69,6 +71,7 @@ const reject = (r) => {
 
 // Apply a /api/me payload to our copy of the player and the holders map.
 function learn(p, me) {
+  if (me?.codeDigits) codeDigits = me.codeDigits;
   if (!Array.isArray(me?.holds)) { p.holds = null; p.wants = []; return; } // not badge mode
   for (const b of p.holds ?? []) holdersOf.get(b)?.delete(p.id);
   p.holds = new Set(me.holds.map((b) => b.id));
@@ -128,12 +131,19 @@ async function connect() {
     let x = Math.random() * w.reduce((s, v) => s + v, 0);
     b = cands.find((_, i) => (x -= w[i]) <= 0) ?? cands.at(-1);
   }
-  // Half the time use the 4-digit code path, like the fallback flow. Both
+  // Half the time use the typed-code path, like the fallback flow. Both
   // rotate; we hold every fake player's token, so compute them like a phone.
-  const target = Math.random() < 0.5
-    ? await qrTarget(b.token, b.id, Date.now())
-    : await rotatingCode(b.token, b.id, windowOf(Date.now(), CODE_PERIOD_MS));
+  const byCode = Math.random() < 0.5;
+  const target = byCode
+    ? await rotatingCode(b.token, b.id, windowOf(Date.now(), CODE_PERIOD_MS), codeDigits)
+    : await qrTarget(b.token, b.id, Date.now());
   const r = await api('/api/connect', { target }, a.token);
+  if (byCode) {
+    const c = (stats.codes[target.length] ??= { tries: 0, ok: 0, ambiguous: 0 });
+    c.tries++;
+    if (r.status === 200) c.ok++;
+    else if (r.body?.error === 'ambiguous') c.ambiguous++;
+  }
   if (r.status !== 200) {
     reject(r);
     if (r.body?.error === 'dupe') { met.add(key(a.id, b.id)); stats.huntMiss++; }
@@ -195,4 +205,7 @@ if (players.some((p) => p.holds)) {
 } else if (Object.keys(stats.rejects).length) {
   console.log(`rejections: ${Object.entries(stats.rejects).map(([k, v]) => `${k}=${v}`).join(' ')}`);
 }
+const codeSummary = Object.entries(stats.codes)
+  .map(([d, c]) => `${d}-digit ${c.ok}/${c.tries} ok, ${c.ambiguous} ambiguous`).join('; ');
+if (codeSummary) console.log(`codes: ${codeSummary}`);
 console.log(`done: ${joined} players, ${edges} connections, ${stats.trades} trades`);

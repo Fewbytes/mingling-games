@@ -30,6 +30,7 @@ export const RULES = {
 
 export const EDITABLE_RULES = ['pointsPerConnection', 'bountyBonus', 'rainbowBonus', 'bountyCount', 'tradeReceive', 'tradeGive', 'rareMultiplier', 'setBonus'];
 
+const ROLE_SET = new Set(['sponsor', 'speaker', 'organizer']);
 const edgeKey = (a, b) => (a < b ? `${a}|${b}` : `${b}|${a}`);
 
 // Weighted random pick from [[item, weight], ...]; null if nothing has weight.
@@ -87,6 +88,9 @@ export class Game {
     this.bounties = [];
     this.publicLog = []; // enriched events, safe to broadcast
     this.joinSeq = 0;
+    this.version = 0; // bumps on every applied event; keys derived caches
+    this.rankCache = null; // {version, ranks: Map id -> rank}
+    this.bcCache = null; // {edges, value}
     // Badge mode: null when off. `known` keeps every badge ever configured, so
     // badges people still hold stay valid after the operator changes the theme.
     this.catalog = null; // {badges: [...], sets: [...]} currently dealt from
@@ -157,8 +161,9 @@ export class Game {
     const badge = me.wants.find((b) => other.holds.has(b) && !this.trades.has(`${b}|${pair}`));
     if (!badge) return null;
     // Supply stays flat: only a giver left with fewer than holdCount gets a fresh badge.
-    const gift = other.holds.size <= this.rules.holdCount ? this.chooseGift(other, badge) : null;
-    const after = { ...me, holds: new Set([...me.holds, badge]), everHeld: new Set([...me.everHeld, badge]), wants: me.wants.filter((b) => b !== badge) };
+    const isRole = !!this.known.get(badge)?.role;
+    const gift = !isRole && other.holds.size <= this.rules.holdCount ? this.chooseGift(other, badge) : null;
+    const after = { ...me, holds: isRole ? me.holds : new Set([...me.holds, badge]), everHeld: new Set([...me.everHeld, badge]), wants: me.wants.filter((b) => b !== badge) };
     const want = this.chooseWants(after, 1, t, new Set([badge]))[0] ?? null;
     const attrs = { badge, gift, want };
     const extra = gift ? new Map([[gift, other.id]]) : new Map();
@@ -179,14 +184,24 @@ export class Game {
     return { t, type: 'swap', a: me.id, attrs: { drop: badge, add } };
   }
 
+  // Operator gives (or takes back) a role badge: booth staff, speakers, organizers.
+  newAssignEvent(playerId, badge, on, t) {
+    const p = this.players.get(playerId);
+    if (!p) throw new GameError('no_player', 'No such player', 404);
+    const b = this.catalog?.badges.find((x) => x.id === badge);
+    if (!b?.role) throw new GameError('bad_badge', 'Not a role badge in this event');
+    if (!!on === p.holds.has(badge)) throw new GameError('noop', on ? 'Already has it' : "Doesn't have it", 409);
+    return { t, type: 'assign', a: playerId, attrs: { badge, on: !!on } };
+  }
+
   // Operator turns badge mode on (catalog from badges.js buildCatalog), changes
   // the theme, or turns it off (catalog null). Players without badges get dealt.
   newBadgesEvent(catalog, t) {
     if (catalog) {
       const seen = new Set();
       const badges = (catalog.badges ?? []).filter((b) => b?.id && !seen.has(b.id) && seen.add(b.id))
-        .map((b) => ({ id: String(b.id), label: cleanText(b.label, 24), icon: String(b.icon ?? '').slice(0, 64), rare: !!b.rare }));
-      if (badges.length < 6) throw new GameError('bad_badges', 'A theme needs at least 6 badges');
+        .map((b) => ({ id: String(b.id), label: cleanText(b.label, 24), icon: String(b.icon ?? '').slice(0, 64), rare: !!b.rare, ...(ROLE_SET.has(b.role) && { role: b.role }) }));
+      if (badges.filter((b) => !b.role).length < 6) throw new GameError('bad_badges', 'A theme needs at least 6 badges besides role badges');
       const sets = (catalog.sets ?? []).map((x) => ({ id: String(x.id), label: cleanText(x.label, 30), badges: (x.badges ?? []).filter((b) => seen.has(b)) }))
         .filter((x) => x.badges.length >= 2);
       catalog = { badges, sets };
@@ -249,13 +264,14 @@ export class Game {
   apply(ev) {
     const handler = {
       join: this.applyJoin, connect: this.applyConnect, trade: this.applyTrade, swap: this.applySwap,
-      badges: this.applyBadges, rules: this.applyRules, rename: this.applyRename,
+      badges: this.applyBadges, assign: this.applyAssign, rules: this.applyRules, rename: this.applyRename,
     }[ev.type];
     const out = handler ? handler.call(this, ev) : null;
     if (!out) return null;
     this.bounties = this.computeBounties();
     out.bounties = this.bounties;
     this.publicLog.push(out);
+    this.version++;
     return out;
   }
 
@@ -265,7 +281,7 @@ export class Game {
       id: ev.a, name, team, topic, code, token, profile,
       seq: this.joinSeq++, joinedAt: ev.t,
       score: 0, neighbors: new Set(), rainbow: false, bountyHits: 0,
-      holds: new Set(), wants: [], everHeld: new Set(), setsDone: new Set(),
+      holds: new Set(), wants: [], everHeld: new Set(), setsDone: new Set(), collected: new Set(),
       given: 0, received: 0, lastSwapAt: -Infinity, lastActive: ev.t,
     };
     this.players.set(p.id, p);
@@ -306,17 +322,25 @@ export class Game {
     const pairBadge = `${badge}|${edgeKey(pa.id, pb.id)}`;
     if (this.trades.has(pairBadge)) return null;
     this.trades.add(pairBadge);
-    this.take(pb, badge);
-    this.give(pa, badge);
+    const role = this.known.get(badge)?.role ?? null;
+    if (role) {
+      // Copied: the holder keeps it; the scanner collects it (counts for sets)
+      // but can't pass it on.
+      pa.everHeld.add(badge);
+      pa.collected.add(badge);
+    } else {
+      this.take(pb, badge);
+      this.give(pa, badge);
+    }
     pa.wants = pa.wants.filter((b) => b !== badge);
     if (want && !pa.wants.includes(want) && !pa.holds.has(want)) pa.wants.push(want);
     if (gift) this.give(pb, gift);
     pa.received++;
-    pb.given++;
+    if (!role) pb.given++;
     const rare = !!this.known.get(badge)?.rare;
     const mult = rare ? this.rules.rareMultiplier : 1;
     award(pa, this.rules.tradeReceive * mult);
-    award(pb, this.rules.tradeGive * mult);
+    if (!role) award(pb, this.rules.tradeGive * mult); // hosts don't farm points
     const sets = [];
     for (const set of this.catalog?.sets ?? []) {
       if (pa.setsDone.has(set.id) || !set.badges.includes(badge)) continue;
@@ -327,7 +351,7 @@ export class Game {
       }
     }
     this.applyTopups(attrs.topup);
-    return { badge, from: pb.id, to: pa.id, gift: gift || null, rare, sets };
+    return { badge, from: pb.id, to: pa.id, gift: gift || null, rare, sets, ...(role && { role }) };
   }
 
   applyTrade(ev) {
@@ -340,6 +364,17 @@ export class Game {
     if (!trade) return null;
     pa.lastActive = pb.lastActive = ev.t;
     return { t: ev.t, type: 'trade', a: pa.id, b: pb.id, pts, score: { [pa.id]: pa.score, [pb.id]: pb.score }, trade };
+  }
+
+  applyAssign(ev) {
+    const p = this.players.get(ev.a);
+    const { badge, on } = ev.attrs ?? {};
+    if (!p || !this.known.get(badge)?.role) return null;
+    if (on) {
+      this.give(p, badge);
+      p.wants = p.wants.filter((b) => b !== badge);
+    } else this.take(p, badge);
+    return { t: ev.t, type: 'assign', a: p.id, badge, on: !!on };
   }
 
   applySwap(ev) {
@@ -445,9 +480,10 @@ export class Game {
   // Half the time two of them come from one set, so the player starts a set
   // and one good trade completes it.
   dealHoldings() {
-    const pool = this.catalog.badges.map((b) => [b.id, b.rare ? 0.25 : 1]);
+    const pool = this.catalog.badges.filter((b) => !b.role).map((b) => [b.id, b.rare ? 0.25 : 1]);
     const out = [];
-    const sets = this.catalog.sets.filter((x) => x.badges.length >= 2);
+    const roleIds = new Set(this.catalog.badges.filter((b) => b.role).map((b) => b.id));
+    const sets = this.catalog.sets.filter((x) => x.badges.length >= 2 && !x.badges.some((b) => roleIds.has(b)));
     if (sets.length && randomInt(0, 2) === 0) {
       const set = sets[randomInt(0, sets.length)];
       const ids = set.badges.slice();
@@ -471,7 +507,7 @@ export class Game {
     const wanted = new Map();
     for (const q of this.players.values()) for (const b of q.wants) wanted.set(b, (wanted.get(b) ?? 0) + 1);
     const pool = this.catalog.badges
-      .filter((b) => b.id !== given && !p.holds.has(b.id) && !p.wants.includes(b.id))
+      .filter((b) => !b.role && b.id !== given && !p.holds.has(b.id) && !p.wants.includes(b.id))
       .map((b) => [b.id, (1 + (wanted.get(b.id) ?? 0)) * (b.rare ? 0.25 : 1)]);
     return pickWeighted(pool);
   }
@@ -510,6 +546,7 @@ export class Game {
     const cand = [];
     for (const b of this.catalog.badges) {
       if (p.holds.has(b.id) || p.wants.includes(b.id) || exclude?.has(b.id)) continue;
+      if (b.role && p.everHeld.has(b.id)) continue; // collected already
       const hs = [...(this.holders.get(b.id) ?? [])].filter((h) => h !== p.id);
       const e = extra?.get(b.id);
       if (e != null && e !== p.id) hs.push(e);
@@ -518,6 +555,7 @@ export class Game {
       if (!p.everHeld.has(b.id)) w *= 2;
       w *= setBoost.get(b.id) ?? 1;
       if (b.rare) w *= 0.7;
+      if (b.role) w *= 2; // send people to sponsors' booths and speakers
       cand.push([b.id, w]);
     }
     const out = [];
@@ -561,7 +599,15 @@ export class Game {
     return {
       id: p.id, name: p.name, team: p.team, topic: p.topic, score: p.score, degree: p.neighbors.size, joinedAt: p.joinedAt,
       link: p.profile?.url || undefined, avatar: p.profile?.avatar || undefined,
+      roles: this.rolesOf(p),
     };
+  }
+
+  // Role badges a player holds (sponsor / speaker / organizer), for name tags.
+  rolesOf(p) {
+    if (!this.catalog || !p.holds.size) return undefined;
+    const out = [...p.holds].map((b) => this.known.get(b)).filter((k) => k?.role).map((k) => ({ id: k.id, role: k.role, label: k.label, icon: k.icon }));
+    return out.length ? out : undefined;
   }
 
   leaderboard(n = 10) {
@@ -629,10 +675,27 @@ export class Game {
       .map(([id, wants]) => ({ id, wants, holders: this.holders.get(id)?.size ?? 0 }));
   }
 
-  stats() {
+  // Betweenness is O(V*E): exact for small rooms, refreshed only when the graph
+  // grew noticeably for big ones (or when awards are about to be shown: fresh).
+  cachedBetweenness(fresh = false) {
+    const c = this.bcCache;
+    const edges = this.edges.size;
+    const stale = !c || (edges !== c.edges && (this.players.size < 150 || edges - c.edges >= Math.max(20, Math.ceil(c.edges * 0.03))));
+    if (fresh ? !c || c.edges !== edges : stale) this.bcCache = { edges, value: this.betweenness() };
+    return this.bcCache.value;
+  }
+
+  rankOf(id) {
+    if (this.rankCache?.version !== this.version) {
+      this.rankCache = { version: this.version, ranks: new Map(this.leaderboard(Infinity).map((x, i) => [x.id, i + 1])) };
+    }
+    return this.rankCache.ranks.get(id) ?? 0;
+  }
+
+  stats({ fresh = false } = {}) {
     const ps = [...this.players.values()];
     const comps = this.components();
-    const bc = this.betweenness();
+    const bc = this.cachedBetweenness(fresh);
     // Spread the awards: each goes to someone who hasn't won one yet, if possible.
     const winners = new Set();
     const pick = (score) => {
@@ -688,13 +751,13 @@ export class Game {
 
   badgeInfo(b) {
     const k = this.known.get(b);
-    return k ? { id: b, label: k.label, icon: k.icon, rare: !!k.rare } : { id: b, label: b, icon: '', rare: false };
+    return k ? { id: b, label: k.label, icon: k.icon, rare: !!k.rare, ...(k.role && { role: k.role }) } : { id: b, label: b, icon: '', rare: false };
   }
 
   me(token) {
     const p = this.byToken.get(token);
     if (!p) throw new GameError('bad_token', 'Unknown player; join again', 401);
-    const rank = this.leaderboard(Infinity).findIndex((x) => x.id === p.id) + 1;
+    const rank = this.rankOf(p.id);
     const others = TEAMS.filter((t) => t.id !== p.team);
     const met = new Set([...p.neighbors].map((n) => this.players.get(n).team));
     return {
@@ -719,6 +782,7 @@ export class Game {
           id: set.id, label: set.label, done: p.setsDone.has(set.id),
           badges: set.badges.map((b) => ({ ...this.badgeInfo(b), have: p.everHeld.has(b) })),
         })),
+        collected: [...p.collected].map((b) => this.badgeInfo(b)),
         given: p.given, received: p.received,
         swapAt: Number.isFinite(p.lastSwapAt) ? p.lastSwapAt + this.rules.swapCooldownMs : 0,
       }),

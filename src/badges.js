@@ -169,6 +169,8 @@ function slugify(v) {
 }
 
 // Build an event's badge catalog from pack ids plus operator customisations.
+export const ROLES = ['sponsor', 'speaker', 'organizer'];
+
 export function buildCatalog({ packs = DEFAULT_PACKS, custom = [], rare = [], sets = [] } = {}) {
   const badges = [];
   const outSets = [];
@@ -192,7 +194,10 @@ export function buildCatalog({ packs = DEFAULT_PACKS, custom = [], rare = [], se
     const id = `custom.${slugify(label) || `badge-${added + 1}`}`;
     if (seen.has(id)) continue;
     seen.add(id);
-    badges.push({ id, label, icon: cleanIcon(c?.icon) });
+    // Role badges (sponsor booth, speaker, organizer) are held only by the
+    // people the operator assigns, and are copied, not moved, when traded.
+    const role = ROLES.includes(c?.role) ? c.role : null;
+    badges.push({ id, label, icon: cleanIcon(c?.icon), ...(role && { role }) });
     added++;
   }
 

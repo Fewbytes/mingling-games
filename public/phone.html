@@ -67,6 +67,11 @@
     <div id="have" class="have hidden">
       <div class="have-label">I have</div>
       <div id="have-list" class="have-list"></div>
+      <p id="role-note" class="role-note hidden"></p>
+    </div>
+    <div id="collected" class="have hidden">
+      <div class="have-label">Collected</div>
+      <div id="collected-list" class="collected-list"></div>
     </div>
   </section>
 
@@ -119,9 +124,9 @@
 <!-- Code entry -->
 <div id="v-code" class="overlay sheet hidden">
   <form id="code-form" class="card">
-    <h2>Enter their 4-digit code</h2>
+    <h2>Enter their code</h2>
     <p class="note hidden" id="code-why"></p>
-    <input id="code-input" inputmode="numeric" pattern="\d{4}" maxlength="4" autocomplete="off" placeholder="0000">
+    <input id="code-input" inputmode="numeric" pattern="\d{4,6}" maxlength="6" autocomplete="off" placeholder="0000">
     <div class="actions">
       <button type="button" id="code-cancel" class="ghost">Cancel</button>
       <button type="submit">Connect</button>

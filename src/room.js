@@ -11,12 +11,16 @@ import { DurableObject } from 'cloudflare:workers';
 import { Game, GameError, RULES, EDITABLE_RULES, cleanText } from './game.js';
 import { RateLimiter } from './ratelimit.js';
 import { Auth } from './auth.js';
-import { QR_TARGET_RE, CODE_PERIOD_MS, windowOf, verifyQr, verifyQrSince, rotatingCode } from '../public/rotate.js';
+import { QR_TARGET_RE, CODE_PERIOD_MS, windowOf, verifyQr, verifyQrSince, rotatingCode, codeDigits } from '../public/rotate.js';
 import { PACKS, buildCatalog } from './badges.js';
 
 const NEW_PLAYER_QR_GRACE_MS = 5 * 60_000;
 
 const STATS_DELAY_MS = 2000;
+// Big screens reconnect at least this often, so after a deploy an instance
+// still running old code drains instead of living on with open streams.
+const SSE_MAX_MS = 10 * 60_000;
+const b64url = (bytes) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const enc = new TextEncoder();
 
 const json = (status, body) =>
@@ -58,7 +62,7 @@ export class GameRoom extends DurableObject {
     this.room = null; // event slug, learned from the first request
     this.roomName = '';
     this.game = null;
-    this.codeCache = new Map(); // "<window>:<players>" -> Map(code -> [playerId])
+    this.codeCache = new Map(); // "<window>:<digits>:<players>" -> Map(code -> [playerId])
   }
 
   async load() {
@@ -104,6 +108,7 @@ export class GameRoom extends DurableObject {
   }
   drop(client) {
     if (!this.clients.delete(client)) return;
+    clearTimeout(client.timer);
     client.writer.close().catch(() => {});
     if (!this.clients.size && this.pingTimer) { clearInterval(this.pingTimer); this.pingTimer = null; }
   }
@@ -123,6 +128,7 @@ export class GameRoom extends DurableObject {
     const client = { writer: writable.getWriter() };
     this.clients.add(client);
     req.signal?.addEventListener('abort', () => this.drop(client));
+    client.timer = setTimeout(() => this.drop(client), SSE_MAX_MS + Math.random() * 120_000);
     client.writer.write(enc.encode('retry: 2000\n\n')).catch(() => this.drop(client));
     this.send(client, 'snapshot', this.game.snapshot());
     this.send(client, 'stats', this.stats());
@@ -138,12 +144,43 @@ export class GameRoom extends DurableObject {
   publicConfig(url) {
     return {
       baseUrl: this.baseUrl(url), room: this.room, providers: this.auth.enabled(),
-      serverTime: Date.now(), ...this.liveConfig(),
+      serverTime: Date.now(), codeDigits: this.codeDigits(), ...this.liveConfig(),
     };
+  }
+  // Current length of personal codes; grows with the event (public/rotate.js).
+  codeDigits() {
+    return codeDigits(this.game?.players.size ?? 0);
+  }
+  meJson(tok) {
+    return { ...this.game.me(tok), codeDigits: this.codeDigits(), build: this.build };
   }
   liveConfig() {
     const { badgeTheme, ...s } = this.settings;
-    return { ...s, eventName: this.settings.eventName || this.roomName, badges: !!this.game?.catalog };
+    return { ...s, eventName: this.settings.eventName || this.roomName, badges: !!this.game?.catalog, build: this.build };
+  }
+  // Deployed version; pages that loaded under another one reload.
+  get build() {
+    return this.env.CF_VERSION_METADATA?.id ?? 'dev';
+  }
+
+  // ---------- role badges (sponsor booth staff, speakers, organizers) ----------
+  // A staff link carries "<badge>.<key>", key = HMAC(ADMIN_TOKEN, room|badge):
+  // anyone who opens it and joins gets the role badge. Revoke in the people list.
+  async claimKey(badge) {
+    const secret = this.env.ADMIN_TOKEN;
+    if (!secret) return null;
+    const key = await crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+    const mac = new Uint8Array(await crypto.subtle.sign('HMAC', key, enc.encode(`claim|${this.room}|${badge}`)));
+    return b64url(mac.slice(0, 12));
+  }
+  async staffLinks(url) {
+    const out = [];
+    for (const b of this.game.catalog?.badges ?? []) {
+      if (!b.role) continue;
+      const k = await this.claimKey(b.id);
+      if (k) out.push({ badge: b.id, label: b.label, icon: b.icon, role: b.role, url: `${this.baseUrl(url)}${this.base}/?claim=${encodeURIComponent(`${b.id}.${k}`)}` });
+    }
+    return out;
   }
   get base() {
     return `/e/${this.room}`;
@@ -172,14 +209,18 @@ export class GameRoom extends DurableObject {
         players: game.players.size, connections: game.edges.size, events: game.publicLog.length,
         displays: this.clients.size, settings: this.settings, rules: game.rules, defaultRules: RULES,
         editableRules: EDITABLE_RULES, baseUrl: this.baseUrl(url), providers: this.auth.enabled(),
-        badges: { on: !!game.catalog, theme: this.settings.badgeTheme ?? null, count: game.catalog?.badges.length ?? 0, trades: game.trades.size },
+        badges: {
+          on: !!game.catalog, theme: this.settings.badgeTheme ?? null, count: game.catalog?.badges.length ?? 0, trades: game.trades.size,
+          staff: await this.staffLinks(url),
+        },
         packs: Object.values(PACKS).map((pk) => ({ id: pk.id, label: pk.label, badges: pk.badges.map((b) => ({ id: b.id, label: b.label, icon: b.icon })), sets: pk.sets.length })),
       });
     }
     if (req.method === 'GET' && action === 'players') {
       const w = windowOf(Date.now(), CODE_PERIOD_MS);
+      const d = this.codeDigits();
       return json(200, await Promise.all([...game.players.values()].map(async (p) =>
-        ({ ...game.publicPlayer(p), code: await rotatingCode(p.token, p.id, w) }))));
+        ({ ...game.publicPlayer(p), code: await rotatingCode(p.token, p.id, w, d) }))));
     }
     if (req.method === 'GET' && action === 'export') {
       const { results } = await this.env.DB.prepare('SELECT seq, t, type, a, b, attrs FROM events WHERE room = ? ORDER BY seq').bind(this.room).all();
@@ -236,8 +277,18 @@ export class GameRoom extends DurableObject {
       await this.commit(game.newRenameEvent(String(body.id ?? ''), body.name, Date.now()));
       return json(200, { ok: true });
     }
+    if (action === 'assign') {
+      // {id, badge, on}: give or take back a role badge.
+      await this.commit(game.newAssignEvent(String(body.id ?? ''), String(body.badge ?? ''), body.on !== false, Date.now()));
+      return json(200, { ok: true });
+    }
     if (action === 'command') {
       if (!['awards', 'hideAwards', 'replay', 'live'].includes(body.cmd)) throw new GameError('bad_cmd', 'Unknown command');
+      if (body.cmd === 'awards') {
+        // Awards use exact betweenness, even when big rooms cache it.
+        this.lastStats = game.stats({ fresh: true });
+        this.broadcast('stats', this.lastStats);
+      }
       this.broadcast('command', { cmd: body.cmd, speed: Number(body.speed) || undefined });
       return json(200, { sent: this.clients.size });
     }
@@ -276,11 +327,15 @@ export class GameRoom extends DurableObject {
       if (!ok) throw this.staleQr();
       return other.id;
     }
-    if (/^\d{4}$/.test(target)) {
+    // Typed codes: 4–6 digits, matched against codes of that length, so a phone
+    // still showing a 4-digit code just after the event grew keeps working.
+    if (/^\d{4,6}$/.test(target)) {
       this.limit(this.limits.codeGuessPerPlayer, me.id);
       const ids = new Set();
       const w = windowOf(now, CODE_PERIOD_MS);
-      for (const win of [w, w - 1]) for (const id of (await this.codesFor(win)).get(target) ?? []) ids.add(id);
+      for (const win of [w, w - 1]) {
+        for (const id of (await this.codesFor(win, target.length)).get(target) ?? []) ids.add(id);
+      }
       const others = [...ids].filter((id) => id !== me.id);
       if (others.length > 1) throw new GameError('ambiguous', 'Two people have that code right now — scan the QR instead', 409);
       if (others.length === 1) return others[0];
@@ -294,15 +349,15 @@ export class GameRoom extends DurableObject {
   staleQr() {
     return new GameError('stale_qr', 'That code has expired — ask them to show it again', 410);
   }
-  // code -> player ids for one code window; rebuilt when someone joins.
-  async codesFor(win) {
-    const key = `${win}:${this.game.players.size}`;
+  // code -> player ids for one code window and length; rebuilt when someone joins.
+  async codesFor(win, digits) {
+    const key = `${win}:${digits}:${this.game.players.size}`;
     let m = this.codeCache.get(key);
     if (!m) {
       m = (async () => {
         const out = new Map();
         await Promise.all([...this.game.players.values()].map(async (p) => {
-          const c = await rotatingCode(p.token, p.id, win);
+          const c = await rotatingCode(p.token, p.id, win, digits);
           out.set(c, [...(out.get(c) ?? []), p.id]);
         }));
         return out;
@@ -372,18 +427,31 @@ export class GameRoom extends DurableObject {
         rainbow: !!pub.rainbow?.includes(me.id), met: pub.type === 'connect', ...(trade && { trade }),
       });
     }
+    if (req.method === 'POST' && p === '/api/claim') {
+      const tok = this.token(req);
+      const me = game.byToken.get(tok);
+      if (!me) throw new GameError('bad_token', 'Unknown player; join again', 401);
+      this.limit(this.limits.codeGuessPerPlayer, me.id);
+      const claim = String((await readBody(req)).claim ?? '');
+      const dot = claim.lastIndexOf('.');
+      const badge = claim.slice(0, dot);
+      const want = dot > 0 ? await this.claimKey(badge) : null;
+      if (!want || claim.slice(dot + 1) !== want) throw new GameError('bad_claim', 'That staff link is not valid for this event', 403);
+      if (!me.holds.has(badge)) await this.commit(game.newAssignEvent(me.id, badge, true, Date.now()));
+      return json(200, { ...this.meJson(tok), claimed: game.badgeInfo(badge) });
+    }
     if (req.method === 'POST' && p === '/api/swap') {
       const tok = this.token(req);
       const { badge } = await readBody(req);
       await this.commit(game.newSwapEvent(tok, String(badge ?? ''), Date.now()));
-      return json(200, game.me(tok));
+      return json(200, this.meJson(tok));
     }
     const adm = p.match(/^\/api\/admin\/(\w+)$/);
     if (adm) return this.admin(req, url, adm[1]);
     if (!get) return json(405, { error: 'method' });
 
     if (p === '/api/config') return json(200, this.publicConfig(url));
-    if (p === '/api/me') return json(200, game.me(this.token(req)));
+    if (p === '/api/me') return json(200, this.meJson(this.token(req)));
     if (p === '/api/player') {
       const q = game.players.get(url.searchParams.get('id') ?? '');
       return q ? json(200, game.publicPlayer(q)) : json(404, { error: 'no_player' });
